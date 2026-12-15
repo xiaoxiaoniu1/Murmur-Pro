@@ -6,7 +6,13 @@ REDIS_URL ?= redis://localhost:6379/0
 TRUSTED_PROXIES ?= 127.0.0.1/32
 export DATABASE_URL REDIS_URL TRUSTED_PROXIES
 
-.PHONY: up down run test seed load explain redis worker jobs claim dead retry poison ps roll lab
+.PHONY: up down run test seed load explain redis worker jobs claim dead retry poison ps roll lab drill eval
+
+drill:
+	python3 deploy/drill.py
+
+eval:
+	go test -count=1 -run '^TestEval$$' -v ./internal/ideas
 
 # Disposable tables in separate databases. Never run the lab on the application DB.
 lab:

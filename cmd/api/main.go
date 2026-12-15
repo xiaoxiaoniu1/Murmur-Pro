@@ -26,6 +26,7 @@ import (
 	"github.com/fiston-user/murmur/internal/platform/postgres"
 	"github.com/fiston-user/murmur/internal/platform/redisx"
 	"github.com/fiston-user/murmur/internal/platform/replica"
+	"github.com/fiston-user/murmur/internal/platform/tracing"
 	"github.com/fiston-user/murmur/internal/posts"
 	"github.com/fiston-user/murmur/internal/ratelimit"
 	"github.com/fiston-user/murmur/internal/timeline"
@@ -53,6 +54,11 @@ func main() {
 func run(private string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	closeTraces, err := tracing.Setup(ctx, "murmur-api")
+	if err != nil {
+		return err
+	}
+	defer closeTraces()
 
 	url := os.Getenv("DATABASE_URL")
 	if url == "" {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fiston-user/murmur/internal/platform/tracing"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,8 +23,8 @@ type DB interface {
 
 // Enqueue saves a job. In a transaction, it's saved only if that commits.
 func Enqueue(ctx context.Context, db DB, kind string, payload any) error {
-	_, err := db.Exec(ctx, `insert into jobs (kind, payload, created_at, run_at) values ($1, $2, $3, $3)`,
-		kind, payload, time.Now())
+	_, err := db.Exec(ctx, `insert into jobs (kind, payload, created_at, run_at, traceparent) values ($1, $2, $3, $3, $4)`,
+		kind, payload, time.Now(), tracing.Parent(ctx))
 	return err
 }
 
@@ -80,6 +81,7 @@ type job struct {
 	payload []byte
 	queued  time.Time
 	claimed time.Time
+	parent  string
 	attempt int // which try this is, counted by the claim
 }
 
@@ -96,8 +98,8 @@ func (w *Worker) claim(ctx context.Context) (job, error) {
 			limit 1
 			for update skip locked
 		)
-		returning id, kind, payload, attempts, created_at, claimed_at`, w.now()).
-		Scan(&j.id, &j.kind, &j.payload, &j.attempt, &j.queued, &j.claimed)
+		returning id, kind, payload, attempts, created_at, claimed_at, traceparent`, w.now()).
+		Scan(&j.id, &j.kind, &j.payload, &j.attempt, &j.queued, &j.claimed, &j.parent)
 	return j, err
 }
 
@@ -139,6 +141,8 @@ func (w *Worker) RunOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("claim a job: %w", err)
 	}
+	ctx, span := tracing.Start(tracing.Resume(ctx, j.parent), "jobs.consume")
+	defer span.End()
 	start := w.now()
 	h, ok := w.handlers[j.kind]
 	if !ok {
@@ -148,6 +152,7 @@ func (w *Worker) RunOne(ctx context.Context) (bool, error) {
 	}
 	ran := w.now().Sub(start)
 	if err != nil {
+		tracing.Fail(span)
 		w.Ended(j.kind, start.Sub(j.queued), ran, err)
 		back := w.fail(ctx, j, err)
 		err = fmt.Errorf("job %d (%s), attempt %d of %d: %w", j.id, j.kind, j.attempt, MaxAttempts, err)
@@ -156,6 +161,9 @@ func (w *Worker) RunOne(ctx context.Context) (bool, error) {
 	tag, err := w.db.Exec(ctx, `delete from jobs`+currentClaim, j.id, j.attempt, j.claimed)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = fmt.Errorf("job %d claim expired", j.id)
+	}
+	if err != nil {
+		tracing.Fail(span)
 	}
 	w.Ended(j.kind, start.Sub(j.queued), ran, err)
 	if err == nil {

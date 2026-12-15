@@ -82,10 +82,15 @@ services:
       timeout: 5s
       retries: 20
 
+  jaeger:
+    image: jaegertracing/jaeger:2.10.0
+    ports:
+      - "127.0.0.1:16686:16686"
+
   # our own code: two API servers, from one image
   api:
     build: .
-    image: murmur
+    image: ${MURMUR_IMAGE:-murmur}
     deploy:
       replicas: ${API:-2}
     environment:
@@ -95,6 +100,9 @@ services:
       TRUSTED_PROXIES: 172.30.0.0/24
       IP_PER_MINUTE: ${IP_PER_MINUTE:-3000}
       IP_BURST: ${IP_BURST:-100}
+      USER_BURST: ${USER_BURST:-20}
+      USER_PER_MINUTE: ${USER_PER_MINUTE:-60}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       GIN_MODE: release
       RABBITMQ_URL: amqp://murmur:murmur@rabbitmq:5672/
       AI_ENDPOINT: ${AI_ENDPOINT:-}
@@ -117,7 +125,7 @@ services:
 
   # and the worker, from the same image. The API runs the migrations, so it goes first
   worker:
-    image: murmur
+    image: ${MURMUR_IMAGE:-murmur}
     entrypoint: ["/worker"]
     deploy:
       replicas: ${WORKER:-1}
@@ -125,6 +133,7 @@ services:
       DATABASE_URL: postgres://murmur:murmur@postgres:5432/murmur?sslmode=disable&connect_timeout=5
       REDIS_URL: redis://redis:6379/0
       RABBITMQ_URL: amqp://murmur:murmur@rabbitmq:5672/
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on:
       api:
         condition: service_healthy

@@ -4,7 +4,11 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/fiston-user/murmur/internal/platform/tracing"
 	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Gin handles routing. Keep the existing handlers, request context and
@@ -26,7 +30,18 @@ func route(router *gin.Engine, method, path string, handler http.HandlerFunc) {
 		for _, p := range c.Params {
 			r.SetPathValue(p.Key, p.Value)
 		}
-		handler(c.Writer, r)
+		ctx := tracing.Resume(r.Context(), r.Header.Get("traceparent"))
+		ctx, span := otel.Tracer("murmur").Start(ctx, pattern, trace.WithSpanKind(trace.SpanKindServer))
+		defer span.End()
+		if sc := span.SpanContext(); sc.IsValid() {
+			c.Header("X-Trace-ID", sc.TraceID().String())
+		}
+		handler(c.Writer, r.WithContext(ctx))
+		status := c.Writer.Status()
+		span.SetAttributes(attribute.Int("http.response.status_code", status))
+		if status >= 500 {
+			tracing.Fail(span)
+		}
 	}
 	router.Handle(method, path, run)
 	if method == http.MethodGet {
