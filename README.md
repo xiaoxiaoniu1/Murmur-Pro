@@ -1,99 +1,55 @@
-# Go System Design: Build a Social Network Backend
+# Murmur Pro
 
-**Murmur**: a Twitter-style social network, built to learn system design by building it. A Go backend that is
-measured, broken and fixed one wall at a time, and then a React web app on top of it. The code from the YouTube
-course **Go System Design Full Course: Build a Social Network Backend From Scratch**. Every line was typed on
-camera and every decision is explained in the videos.
+**基于 Go 的高并发社交内容平台与 AI 智能创作系统**
 
-- ▶ **The course on YouTube**: _link coming soon_
-- ▶ **In chapters, with your progress saved**: _link coming soon_
+Murmur Pro 围绕一条帖子的生命周期展开。用户可以从关注的动态中寻找选题，核对引用，编辑草稿，再确认发布。后端负责校验身份和草稿版本、保存帖子、分发到粉丝首页，并在任务中断或客户端重试时保持结果一致。
 
-## Follow along: one branch per episode
+> **当前阶段 · 原版基线**
+>
+> 本仓库从 [Murmur 原版](https://github.com/xiaoxiaoniu1/Murmur-Original/tree/d271d17325375bd8ae28c3115f00f58fde6d050b) 起步，当前可查阅课程版 Go API、Worker、数据库迁移、Web 前端及压测脚本。下表右栏是改造计划。AI 功能尚未接入，性能和可靠性数据待实测。
 
-Each episode ends with a commit, and each episode has its own branch holding the code **as it is at the end of that
-episode**. To start an episode where the video starts, check out the previous episode's branch:
+[课程版分支](https://github.com/xiaoxiaoniu1/Murmur-Original/branches/all) · [原版运行说明](README.upstream.md#run-it) · [Go API](cmd/api) · [Worker](cmd/worker) · [前端](web) · [压测脚本](load)
 
-```bash
-git clone https://github.com/dev-marker/murmur.git
-cd murmur
-git checkout ep01   # the code at the end of episode 1, where episode 2 begins
-```
+## 两个版本怎样配合学习
 
-`main` holds the latest episode plus this README.
+第一遍跟随原视频，在 [Murmur-Original](https://github.com/xiaoxiaoniu1/Murmur-Original) 对照 `ep01` 到 `ep26`，把注册、关注、发帖、信息流和通知串起来。每个分支保存该集结束时的代码。第二遍在这里对照业务改动，结合接口测试、故障实验和性能数据，理解每项技术解决的问题。
 
-The Go module is named `github.com/fiston-user/murmur`, as typed in the videos. It's only a name: everything builds
-and runs from this clone as is.
+| 对比项 | Murmur 原版 | Murmur 进阶版目标 |
+| --- | --- | --- |
+| 开发方式 | 跟随原视频逐集复现 | 在同一代码基线上分模块改造，逐项对照和验证 |
+| 学习目标 | 掌握 Go 和后端基础 | 掌握后端架构设计、工程实践与故障处理 |
+| HTTP | Go 原生 `net/http` | Gin，先迁单个接口并验证兼容性 |
+| 数据访问 | pgx、原生 SQL | GORM 与原生 SQL，复杂查询保留显式 SQL |
+| 数据库 | PostgreSQL | PostgreSQL 为主，增加 MySQL 索引、事务与执行计划对照 |
+| 缓存 | Redis 时间线 | Redis 缓存、一致性与热点优化 |
+| 消息队列 | PostgreSQL 任务队列 | RabbitMQ、事务 Outbox、幂等消费和失败恢复 |
+| 用户体系 | 注册和 Bearer Token | 登录、会话过期与吊销、资源权限管理 |
+| 工程体系 | 课程自带测试、容器编排、监控与压测 | 分层设计、自动化测试、CI/CD、可观测性与恢复演练 |
+| AI | 无 | AI 创作助手、受限工具调用的 Agent、应用评测 |
 
-| Branch | Episode | What we build |
-|---|---|---|
-| [`ep01`](https://github.com/dev-marker/murmur/tree/ep01) | 1. A Social Network in One Sitting | Users and posts over http, on postgres |
-| [`ep02`](https://github.com/dev-marker/murmur/tree/ep02) | 2. Follows and the Home Feed | Follows and a home feed with cursor paging |
-| [`ep03`](https://github.com/dev-marker/murmur/tree/ep03) | 3. The First Wall | A seed command, a k6 load test, and a feed query with a ceiling |
-| [`ep04`](https://github.com/dev-marker/murmur/tree/ep04) | 4. Timelines in Redis | Home timelines in redis, with fan-out on write |
-| [`ep05`](https://github.com/dev-marker/murmur/tree/ep05) | 5. The Celebrity Problem | Big accounts are pulled into the feed at read time |
-| [`ep06`](https://github.com/dev-marker/murmur/tree/ep06) | 6. A Job Queue on Postgres | A job queue on postgres, and the fan-out leaves the request |
-| [`ep07`](https://github.com/dev-marker/murmur/tree/ep07) | 7. When Jobs Fail | Retries with backoff, a dead list, and a sweeper for stuck jobs |
-| [`ep08`](https://github.com/dev-marker/murmur/tree/ep08) | 8. Many Workers, and the Queue's Limit | Many workers, a clean shutdown, and numbers for the queue |
-| [`ep09`](https://github.com/dev-marker/murmur/tree/ep09) | 9. A Rate Limiter from Scratch | A token bucket rate limiter, per user and per address |
-| [`ep10`](https://github.com/dev-marker/murmur/tree/ep10) | 10. Two Servers, One Limit | One rate limit for every server, kept in redis |
-| [`ep11`](https://github.com/dev-marker/murmur/tree/ep11) | 11. Likes and Notifications | Likes, counters that keep up, and notifications written by jobs |
-| [`ep12`](https://github.com/dev-marker/murmur/tree/ep12) | 12. Live Updates | Live updates over server-sent events, a hub per server, and redis pub/sub |
-| [`ep13`](https://github.com/dev-marker/murmur/tree/ep13) | 13. Measure Everything | Prometheus metrics, a grafana dashboard, and pprof |
-| [`ep14`](https://github.com/dev-marker/murmur/tree/ep14) | 14. One Command to Run It All | One command to run everything, health checks, and restarts under load |
-| [`ep15`](https://github.com/dev-marker/murmur/tree/ep15) | 15. The Big Load Test | A realistic load test, and the two fixes it asked for |
-| [`ep16`](https://github.com/dev-marker/murmur/tree/ep16) | 16. Scaling Out, and What We Didn't Build | Scale out with one flag, and a read replica that knows who just wrote |
-| [`ep17`](https://github.com/dev-marker/murmur/tree/ep17) | 17. What a Client Needs | Who a token is, a profile with counts, and who to follow |
-| [`ep18`](https://github.com/dev-marker/murmur/tree/ep18) | 18. Lists That Know You | Lists that know the caller, a profile that pages, and a seed with words |
-| [`ep19`](https://github.com/dev-marker/murmur/tree/ep19) | 19. A Shell That Routes | A Vite app with Tailwind, its tokens, the /api proxy, and a layout that routes |
-| [`ep20`](https://github.com/dev-marker/murmur/tree/ep20) | 20. Signing In With a Key | A typed API client, the welcome page, loaders that guard routes |
-| [`ep21`](https://github.com/dev-marker/murmur/tree/ep21) | 21. The Home Feed | The home feed, endless by cursor, and the composer |
-| [`ep22`](https://github.com/dev-marker/murmur/tree/ep22) | 22. Likes, at Once | Likes at once, rolled back when the server says no |
-| [`ep23`](https://github.com/dev-marker/murmur/tree/ep23) | 23. Profiles and Following | Profiles, the follow button, and who to follow |
-| [`ep24`](https://github.com/dev-marker/murmur/tree/ep24) | 24. Notifications | Notifications, unread marks, and a badge on the bell |
-| [`ep25`](https://github.com/dev-marker/murmur/tree/ep25) | 25. Live | The live stream: toasts, a live badge, and a new-posts pill |
-| [`ep26`](https://github.com/dev-marker/murmur/tree/ep26) | 26. Ready for a Server | The built app behind nginx, and a calm 429 |
+## 一次 AI 辅助创作
 
-Episodes 1 to 16 are the backend. Episodes 17 and 18 add what a client needs from the API, and 19 to 26 build the
-web app in [`web/`](web) and put it behind nginx.
+假设用户想写一条关于 Go 后台任务的动态，希望避开上周写过的话题。计划让助手按以下步骤协助创作。
 
-## The system
+1. **找选题。** 读取当前用户可见的 Feed 和本人历史帖子，推荐新角度，附上能支持判断的站内来源。
+2. **改草稿。** 保存正文、来源和版本。用户可以修改内容，也可以只保存草稿。
+3. **确认发布。** 用户确认具体版本后，由 Go 服务复核身份、归属和版本。修改草稿后需要重新确认，模型没有直接发布权限。
+4. **查结果。** 帖子与分发任务在同一事务内保存。若发布成功后响应丢失，重试应返回原帖子 ID。
 
-| Piece | Where | What it does |
-|---|---|---|
-| API | http://localhost:8080 | two Go servers behind nginx: posts, follows, feeds, likes, notifications, a live stream |
-| Web app | http://localhost:8088 | React and TypeScript, built by Vite into files that nginx serves, with the API under `/api/` |
-| Worker | | the jobs behind a request, from a queue in Postgres |
-| PostgreSQL 17 | localhost:5432 | a primary and a read replica |
-| Redis 8 | localhost:6379 | timelines, the rate limiter, and the channel behind the live streams |
-| Prometheus, Grafana | localhost:9090, localhost:3000 | metrics and a dashboard |
+## 改造顺序与验收
 
-## Run it
+| 阶段 | 实践内容 | 验收示例 |
+| --- | --- | --- |
+| 01 · 接口与账号 | Gin 对照、会话管理、草稿归属 | 两个 API 实例使用同一令牌，一端退出后另一端拒绝旧令牌 |
+| 02 · 数据与信息流 | GORM 草稿读写、MySQL 对照、Redis 时间线 | 两个窗口同时改同一版本，后提交者不能覆盖新稿。对照 SQL 核验 Feed 顺序与去重 |
+| 03 · 可靠消息 | 仅迁移点赞通知，保留原版帖子分发及计数聚合 | 消息服务恢复后能补发，消费者在提交后、确认前退出也不会产生重复通知 |
+| 04 · AI 创作 | 只读选题、草稿修改、确认发布、任务恢复 | 来源可核验，未经确认不发布，旧确认失效，重复点击只生成一条帖子 |
+| 05 · 工程验证 | 自动化回归、部署与回退、性能分析、Agent 评测 | 固定环境复测延迟和错误率，对比直接提示、固定工作流和 Agent 的成功率、成本与延迟 |
 
-You need Docker and `make`. Go 1.26 is needed for `make seed`, `make run` and `make test`, and Node.js with npm for
-the web app (the course used Node 26).
+## 本地运行与来源
 
-```bash
-make up && make seed   # the whole system, and 100,000 users with a realistic follow graph
-make web               # build the web app into web/dist, served on http://localhost:8088
-```
+按 [原版 README](README.upstream.md) 和 [Makefile](Makefile) 启动基线。初次体验可以手动注册两个测试账号。`make seed` 会清空相关业务表并重新生成数据，只在可重建的练习数据库使用。
 
-In that order: until `make web` has run, port 8088 answers 404. Sign in with a seeded key, `seed-token-N` for
-`userN` (try `seed-token-16726`, a quiet account), or create an account.
+本项目基于 [dev-marker/murmur](https://github.com/dev-marker/murmur) 的 [Go System Design 课程](https://www.fiston.dev/courses/go-system-design-build-a-social-network-backend)，保留上游提交历史、[原始说明](README.upstream.md) 和 [MIT 许可证](LICENSE)。
 
-```bash
-make test              # the Go tests (needs make up)
-make load S=feed       # a k6 load test, run in Docker
-make web-dev           # the web app with hot reload, on http://localhost:5173
-make down              # stop everything (the data stays in its volume)
-```
-
-The `Makefile` has a comment above every target, and [`web/README.md`](web/README.md) explains how the web app is
-organised and why.
-
-Older branches run with less: on the first episodes `make up` starts only Postgres and `make run` starts the API on
-http://localhost:8081. Redis arrives in episode 4, the worker in episode 6, and from episode 14 everything runs in
-Docker Compose behind nginx.
-
-## License
-
-MIT, see [LICENSE](LICENSE).
+Copyright (c) 2026 dev-marker
