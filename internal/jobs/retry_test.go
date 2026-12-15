@@ -110,3 +110,36 @@ func TestSweptJobDies(t *testing.T) {
 		t.Fatalf("status = %q, err = %v, want a dead job", status, err)
 	}
 }
+
+// A delayed handler returns after its lease expired and another worker took over.
+func TestLateWorkerCannotFinishAnotherAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"success", nil}, {"failure", errors.New("late failure")}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, db, clock, _ := queue(t)
+			ctx := t.Context()
+			w.Handle("flaky", func(ctx context.Context, _ []byte) error {
+				*clock = clock.Add(2 * time.Minute)
+				if n, err := w.Sweep(ctx, time.Minute); err != nil || n != 1 {
+					t.Fatalf("sweep: %d, %v", n, err)
+				}
+				if j, err := w.claim(ctx); err != nil || j.attempt != 2 {
+					t.Fatalf("second claim: %v, %v", j, err)
+				}
+				return tc.err
+			})
+			_, err := w.RunOne(ctx)
+			if err == nil {
+				t.Error("late delivery was counted as successful")
+			}
+			var running bool
+			if err := db.QueryRow(ctx, `select exists (
+				select 1 from jobs where status = 'running' and attempts = 2
+			)`).Scan(&running); err != nil || !running {
+				t.Fatalf("second claim lost: running=%v err=%v", running, err)
+			}
+		})
+	}
+}

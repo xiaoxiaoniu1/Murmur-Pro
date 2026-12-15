@@ -79,6 +79,7 @@ type job struct {
 	kind    string
 	payload []byte
 	queued  time.Time
+	claimed time.Time
 	attempt int // which try this is, counted by the claim
 }
 
@@ -95,22 +96,26 @@ func (w *Worker) claim(ctx context.Context) (job, error) {
 			limit 1
 			for update skip locked
 		)
-		returning id, kind, payload, attempts, created_at`, w.now()).
-		Scan(&j.id, &j.kind, &j.payload, &j.attempt, &j.queued)
+		returning id, kind, payload, attempts, created_at, claimed_at`, w.now()).
+		Scan(&j.id, &j.kind, &j.payload, &j.attempt, &j.queued, &j.claimed)
 	return j, err
 }
+
+// A swept job can already be in another worker's hands. Check the timestamp
+// too, since manually retrying a dead job resets its attempt counter.
+const currentClaim = ` where id = $1 and status = 'running' and attempts = $2 and claimed_at = $3`
 
 // fail writes down a failed attempt. The job waits for its next try, or it's dead.
 func (w *Worker) fail(ctx context.Context, j job, cause error) error {
 	if j.attempt >= MaxAttempts {
-		_, err := w.db.Exec(ctx, `update jobs set status = 'dead', last_error = $2 where id = $1`,
-			j.id, cause.Error())
+		_, err := w.db.Exec(ctx, `update jobs set status = 'dead', last_error = $4`+currentClaim,
+			j.id, j.attempt, j.claimed, cause.Error())
 		return err
 	}
 	at := w.now().Add(backoff(j.attempt, rand.Float64()))
 	_, err := w.db.Exec(ctx, `
-		update jobs set status = 'waiting', run_at = $2, last_error = $3
-		where id = $1`, j.id, at, cause.Error())
+		update jobs set status = 'waiting', run_at = $4, last_error = $5`+currentClaim,
+		j.id, j.attempt, j.claimed, at, cause.Error())
 	return err
 }
 
@@ -141,13 +146,18 @@ func (w *Worker) RunOne(ctx context.Context) (bool, error) {
 	} else {
 		err = h(ctx, j.payload)
 	}
-	w.Ended(j.kind, start.Sub(j.queued), w.now().Sub(start), err)
+	ran := w.now().Sub(start)
 	if err != nil {
+		w.Ended(j.kind, start.Sub(j.queued), ran, err)
 		back := w.fail(ctx, j, err)
 		err = fmt.Errorf("job %d (%s), attempt %d of %d: %w", j.id, j.kind, j.attempt, MaxAttempts, err)
 		return true, errors.Join(err, back)
 	}
-	_, err = w.db.Exec(ctx, `delete from jobs where id = $1`, j.id)
+	tag, err := w.db.Exec(ctx, `delete from jobs`+currentClaim, j.id, j.attempt, j.claimed)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = fmt.Errorf("job %d claim expired", j.id)
+	}
+	w.Ended(j.kind, start.Sub(j.queued), ran, err)
 	if err == nil {
 		w.done.add(w.now().Sub(j.queued))
 	}
