@@ -301,13 +301,17 @@ function Inspiration({
   onUse: (idea: Idea) => void
 }) {
   const [topic, setTopic] = useState('')
+  const [agent, setAgent] = useState(false)
   const idea = useMutation({
     mutationFn: () =>
       request<Idea>(
         '/ideas',
         {
           method: 'POST',
-          json: { topic: topic.trim() },
+          json: {
+            topic: topic.trim(),
+            mode: agent ? 'agent' : undefined,
+          },
         },
         0,
       ),
@@ -319,9 +323,24 @@ function Inspiration({
         <Sparkles size={16} className="text-accent-ink" aria-hidden />{' '}
         AI inspiration
       </h2>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          className="size-4 accent-accent"
+          checked={agent}
+          disabled={idea.isPending}
+          onChange={(e) => {
+            setAgent(e.target.checked)
+            idea.reset()
+          }}
+        />
+        Use Agent search
+      </label>
       <p className="text-xs leading-relaxed text-mute">
-        Asking AI sends your topic, up to 12 feed posts and 4 of your
-        recent public posts to the model. Your draft stays private.
+        {agent
+          ? 'Asking AI sends your topic to the model. It can search twice and read up to 8 matching public posts by you or people you follow.'
+          : 'Asking AI sends your topic, up to 12 feed posts and 4 of your recent public posts to the model.'}{' '}
+        Your draft stays private.
       </p>
       <form
         className="flex gap-2"

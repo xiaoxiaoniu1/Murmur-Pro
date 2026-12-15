@@ -165,6 +165,28 @@ test('ideas are opt-in, never replace edits automatically and keep their sources
   ])
 })
 
+test('agent search is opt-in and returns a suggestion without saving or publishing', async () => {
+  const fetch = studio().mockResolvedValueOnce(
+    Response.json(suggestion),
+  )
+  await screen.findByText(draft.body)
+  edit('Private text')
+  const agent = screen.getByLabelText('Use Agent search')
+  fireEvent.click(agent)
+  expect(screen.getByText(/up to 8 matching public posts/)).toBeTruthy()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  ask()
+  await screen.findByText('A public post')
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+    topic: 'Go tasks',
+    mode: 'agent',
+  })
+  expect(screen.getByDisplayValue('Private text')).toBeTruthy()
+  fireEvent.click(agent)
+  expect(screen.queryByText('Use suggestion')).toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
 test('AI unavailable leaves manual editing available and counts Unicode code points', async () => {
   studio().mockResolvedValueOnce(
     Response.json({ error: 'AI unavailable' }, { status: 503 }),

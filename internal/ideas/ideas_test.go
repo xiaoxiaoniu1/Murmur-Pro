@@ -23,6 +23,7 @@ func TestSuggestInput(t *testing.T) {
 	}{
 		{"", `{"topic":"Go"}`, 503},
 		{"test", "{", 400},
+		{"test", `{"topic":"Go","mode":"publish"}`, 400},
 		{"test", `{"topic":"  "}`, 400},
 		{"test", `{"topic":"` + strings.Repeat("读", 121) + `"}`, 400},
 	} {
@@ -62,7 +63,7 @@ func TestGenerate(t *testing.T) {
 				completion(w, tc.content)
 			}))
 			defer s.Close()
-			idea, err := New(nil, s.URL, "test", "provider-key").generate(t.Context(), "消息", posts)
+			idea, err := (&run{Handler: New(nil, s.URL, "test", "provider-key")}).generate(t.Context(), "消息", posts)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
@@ -82,7 +83,7 @@ func TestGenerateRedirectAndTimeout(t *testing.T) {
 		http.Redirect(w, r, "/another", http.StatusTemporaryRedirect)
 	}))
 	defer s.Close()
-	h := New(nil, s.URL, "test", "provider-key")
+	h := &run{Handler: New(nil, s.URL, "test", "provider-key")}
 	posts := []source{{ID: 1, Body: "test"}}
 	if _, err := h.generate(t.Context(), "test", posts); !errors.Is(err, errInvalid) {
 		t.Fatalf("redirect: %v", err)
