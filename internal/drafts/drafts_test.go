@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,7 +27,11 @@ func TestPrivateDraftLifecycle(t *testing.T) {
 	if _, err := db.Exec(ctx, `insert into posts(user_id,body) values (2,'original')`); err != nil {
 		t.Fatal(err)
 	}
-	h := New(db)
+	h, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
 	u := users.New(db, nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /drafts", u.Auth(h.List))
@@ -127,11 +132,77 @@ func TestPrivateDraftLifecycle(t *testing.T) {
 		id = post.ID
 	}
 	var count, jobs int
-	err := db.QueryRow(ctx, `select (select count(*) from posts where user_id=1),
+	err = db.QueryRow(ctx, `select (select count(*) from posts where user_id=1),
 		(select count(*) from jobs where kind='fanout' and (payload->>'post')::bigint=$1)`, id).Scan(&count, &jobs)
 	if err != nil || created != 1 || count != 1 || jobs != 1 {
 		t.Fatalf("created=%d posts=%d jobs=%d err=%v", created, count, jobs, err)
 	}
 	empty("alice")
+	var receipt draft
+	if err := json.Unmarshal([]byte(want(call("alice", "GET", item, ""), 200)), &receipt); err != nil ||
+		receipt.PostID == nil || *receipt.PostID != id || receipt.Version != 2 {
+		t.Fatalf("published receipt: %v, %v", receipt, err)
+	}
 	want(call("alice", "PUT", item, `{"version":2,"body":"rewrite"}`), 409)
+}
+
+func TestDraftReads(t *testing.T) {
+	db := testdb.New(t)
+	hash := sha256.Sum256([]byte("alice"))
+	if _, err := db.Exec(t.Context(), `insert into users(handle,token_hash) values ('alice',$1),('bob','other')`, hash[:]); err != nil {
+		t.Fatal(err)
+	}
+	// Tie the timestamps. Only the 50 newest open drafts of this owner may appear.
+	if _, err := db.Exec(t.Context(), `
+		insert into posts(user_id,body) values (1,'first'),(2,'second');
+		insert into drafts(user_id,body) select 1, 'read' from generate_series(1,51);
+		update drafts set source_ids='{2,1}', version=3 where id=51;
+		insert into drafts(user_id,body,published_post_id) values (1,'done',1),(2,'private',null)`); err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := users.New(db, nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /drafts", u.Auth(h.List))
+	mux.HandleFunc("GET /drafts/{id}", u.Auth(h.Get))
+	get := func(path string, out any) {
+		t.Helper()
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer alice")
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), out) != nil {
+			t.Fatalf("%s: %d %s", path, res.Code, res.Body)
+		}
+	}
+	var page struct{ Drafts []draft }
+	get("/drafts", &page)
+	if len(page.Drafts) != 50 || page.Drafts[0].ID != 51 || page.Drafts[49].ID != 2 ||
+		page.Drafts[0].Version != 3 || !slices.Equal(page.Drafts[0].SourceIDs, []int64{2, 1}) ||
+		page.Drafts[1].SourceIDs == nil || page.Drafts[0].UpdatedAt.IsZero() {
+		t.Fatalf("bad page: %+v", page)
+	}
+	var detail struct {
+		Sources []struct {
+			ID     int64
+			Handle string
+		}
+	}
+	get("/drafts/51", &detail)
+	if len(detail.Sources) != 2 || detail.Sources[0].ID != 2 || detail.Sources[0].Handle != "bob" || detail.Sources[1].ID != 1 {
+		t.Fatalf("source order: %+v", detail)
+	}
+	get("/drafts/1", &detail)
+	if detail.Sources == nil || len(detail.Sources) != 0 {
+		t.Fatalf("expected empty sources: %+v", detail)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Ping(t.Context()); err != nil {
+		t.Fatalf("closing the SQL adapter closed the shared pool: %v", err)
+	}
 }

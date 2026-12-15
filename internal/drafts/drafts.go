@@ -3,6 +3,7 @@ package drafts
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
@@ -14,21 +15,42 @@ import (
 	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 type Handler struct {
-	db *pgxpool.Pool
+	db      *pgxpool.Pool
+	adapter *sql.DB
+	reads   *gorm.DB
 }
 
-func New(db *pgxpool.Pool) *Handler { return &Handler{db: db} }
+func New(db *pgxpool.Pool) (*Handler, error) {
+	// OpenDBFromPool returns idle connections to pgx so writes can use them too.
+	adapter := stdlib.OpenDBFromPool(db)
+	reads, err := gorm.Open(postgres.New(postgres.Config{Conn: adapter}), &gorm.Config{
+		DisableAutomaticPing: true,                                  // the primary pool already passed its startup check
+		Logger:               logger.Default.LogMode(logger.Silent), // errors go through httpx
+	})
+	if err != nil {
+		adapter.Close()
+		return nil, err
+	}
+	return &Handler{db: db, adapter: adapter, reads: reads}, nil
+}
+
+func (h *Handler) Close() error { return h.adapter.Close() }
 
 type draft struct {
 	ID        int64     `json:"id"`
 	Body      string    `json:"body"`
-	SourceIDs []int64   `json:"source_ids"`
+	SourceIDs []int64   `json:"source_ids" gorm:"column:source_ids;serializer:json"`
 	Version   int32     `json:"version"`
 	UpdatedAt time.Time `json:"updated_at"`
-	PostID    *int64    `json:"published_post_id"`
+	PostID    *int64    `json:"published_post_id" gorm:"column:published_post_id"`
 }
 
 const columns = `id, body, source_ids, version, updated_at, published_post_id`
@@ -55,7 +77,7 @@ func respond(w http.ResponseWriter, r *http.Request, status int, v any, err erro
 	switch {
 	case err == nil:
 		httpx.JSON(w, status, v)
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, gorm.ErrRecordNotFound):
 		httpx.Error(w, http.StatusNotFound, "draft not found")
 	case errors.Is(err, errConflict):
 		httpx.Error(w, http.StatusConflict, errConflict.Error())
@@ -68,16 +90,17 @@ func respond(w http.ResponseWriter, r *http.Request, status int, v any, err erro
 	}
 }
 
+func (h *Handler) owned(ctx context.Context) *gorm.DB {
+	// database/sql has no native bigint[] destination. Decode JSON on reads only.
+	return h.reads.WithContext(ctx).Table("drafts").
+		Select("id, body, array_to_json(source_ids) AS source_ids, version, updated_at, published_post_id").
+		Where("user_id = ?", users.ID(ctx))
+}
+
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	rows, err := h.db.Query(ctx, `select `+columns+` from drafts
-		where user_id = $1 and published_post_id is null
-		order by updated_at desc, id desc limit 50`, users.ID(ctx))
-	if err != nil {
-		httpx.ServerError(w, r, err)
-		return
-	}
-	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[draft])
+	var list []draft
+	err := h.owned(r.Context()).Where("published_post_id IS NULL").
+		Order("updated_at DESC, id DESC").Limit(50).Find(&list).Error
 	respond(w, r, http.StatusOK, map[string]any{"drafts": list}, err)
 }
 
@@ -92,17 +115,15 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		draft
 		Sources []source `json:"sources"`
 	}
-	err := result.scan(h.db.QueryRow(ctx, `select `+columns+` from drafts
-		where user_id = $1 and id = $2`, users.ID(ctx), idFrom(r)))
-	if err == nil {
-		rows, queryErr := h.db.Query(ctx, `select p.id, u.handle, p.body from posts p
-			join users u on u.id = p.user_id where p.id = any($1)
-			order by array_position($1::bigint[], p.id)`, result.SourceIDs)
-		if queryErr != nil {
-			httpx.ServerError(w, r, queryErr)
-			return
-		}
-		result.Sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[source])
+	err := h.owned(ctx).Where("id = ?", idFrom(r)).Take(&result.draft).Error
+	result.Sources = []source{}
+	if err == nil && len(result.SourceIDs) > 0 {
+		// Preserve the author's order, even if the draft changes between reads.
+		order := clause.Expr{SQL: "array_position(ARRAY[?]::bigint[], p.id)",
+			Vars: []any{result.SourceIDs}, WithoutParentheses: true}
+		err = h.reads.WithContext(ctx).Table("posts AS p").Select("p.id, u.handle, p.body").
+			Joins("JOIN users AS u ON u.id = p.user_id").Where("p.id IN ?", result.SourceIDs).
+			Clauses(clause.OrderBy{Expression: order}).Find(&result.Sources).Error
 	}
 	respond(w, r, http.StatusOK, result, err)
 }

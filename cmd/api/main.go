@@ -150,7 +150,11 @@ func run(private string) error {
 	p := posts.New(pool, reads)
 	route(mux, "POST", "/posts", writes(p.Create))
 	route(mux, "GET", "/users/:handle/posts", u.Maybe(p.List))
-	d := drafts.New(pool)
+	d, err := drafts.New(pool)
+	if err != nil {
+		return fmt.Errorf("drafts: %w", err)
+	}
+	defer d.Close()
 	route(mux, "GET", "/drafts", authed(d.List))
 	route(mux, "GET", "/drafts/:id", authed(d.Get))
 	route(mux, "POST", "/drafts", authed(d.Save))

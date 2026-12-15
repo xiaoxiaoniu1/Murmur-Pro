@@ -6,7 +6,13 @@ REDIS_URL ?= redis://localhost:6379/0
 TRUSTED_PROXIES ?= 127.0.0.1/32
 export DATABASE_URL REDIS_URL TRUSTED_PROXIES
 
-.PHONY: up down run test seed load explain redis worker jobs claim dead retry poison ps roll
+.PHONY: up down run test seed load explain redis worker jobs claim dead retry poison ps roll lab
+
+# Disposable tables in separate databases. Never run the lab on the application DB.
+lab:
+	docker compose --profile lab up -d --wait postgres mysql
+	@docker compose exec -T postgres psql -U murmur -d murmur -Atc "SELECT 1 FROM pg_database WHERE datname='murmur_lab'" | grep -qx 1 || docker compose exec -T postgres createdb -U murmur murmur_lab
+	LAB_PG_URL='postgres://murmur:murmur@127.0.0.1:5432/murmur_lab?sslmode=disable' LAB_MYSQL_DSN='murmur:murmur@tcp(127.0.0.1:13306)/murmur_lab' go run ./db/lab
 
 # build our image and start everything: Postgres and its replica, Redis, two API servers, the
 # worker, nginx, Prometheus (localhost:9090) and Grafana (localhost:3000). More of ours: make scale.

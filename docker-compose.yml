@@ -1,4 +1,20 @@
 services:
+  mysql:
+    profiles: [lab]
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: murmur_lab
+      MYSQL_USER: murmur
+      MYSQL_PASSWORD: murmur
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1:13306:3306"
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=murmur mysql -hmysql -umurmur murmur_lab -e 'SELECT 1'"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
   postgres:
     image: postgres:17-alpine
     environment:
