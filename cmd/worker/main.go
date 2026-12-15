@@ -15,10 +15,12 @@ import (
 	"github.com/fiston-user/murmur/internal/jobs"
 	"github.com/fiston-user/murmur/internal/likes"
 	"github.com/fiston-user/murmur/internal/notify"
+	"github.com/fiston-user/murmur/internal/outbox"
 	"github.com/fiston-user/murmur/internal/platform/health"
 	"github.com/fiston-user/murmur/internal/platform/metrics"
 	"github.com/fiston-user/murmur/internal/platform/postgres"
 	"github.com/fiston-user/murmur/internal/platform/redisx"
+	"github.com/fiston-user/murmur/internal/platform/tracing"
 	"github.com/fiston-user/murmur/internal/timeline"
 )
 
@@ -41,6 +43,11 @@ func main() {
 func run(private string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	closeTraces, err := tracing.Setup(ctx, "murmur-worker")
+	if err != nil {
+		return err
+	}
+	defer closeTraces()
 
 	url := os.Getenv("DATABASE_URL")
 	if url == "" {
@@ -81,7 +88,13 @@ func run(private string) error {
 	w := jobs.NewWorker(pool)
 	w.Ended = metrics.Jobs(reg)
 	w.Handle(timeline.FanOut, timelines.RunFanOut)
-	w.Handle(notify.Like, notify.New(pool, rdb).RunLike)
+	n := notify.New(pool, rdb)
+	w.Handle(notify.Like, n.RunLike)
+	if url := os.Getenv("RABBITMQ_URL"); url != "" {
+		done := make(chan struct{})
+		go func() { defer close(done); outbox.Run(ctx, pool, n, url) }()
+		defer func() { stop(); <-done }()
+	}
 	go likes.FoldEvery(ctx, pool, time.Second)
 	hl := health.New(pool.Ping)
 	go func() {

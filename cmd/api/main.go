@@ -168,6 +168,7 @@ func run(private string) error {
 	suggestions := ideas.New(pool, os.Getenv("AI_ENDPOINT"), os.Getenv("AI_MODEL"), os.Getenv("AI_API_KEY"))
 	route(mux, "POST", "/ideas", authed(ratelimit.Limit(ideaLimit, byUser, suggestions.Suggest)))
 	l := likes.New(pool)
+	l.UseOutbox = os.Getenv("RABBITMQ_URL") != ""
 	route(mux, "POST", "/posts/:id/like", writes(l.Like))
 	route(mux, "DELETE", "/posts/:id/like", writes(l.Unlike))
 	n := notify.New(pool, rdb)

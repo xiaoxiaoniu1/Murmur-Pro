@@ -57,7 +57,7 @@ func run(ctx context.Context, users int, seed uint64) error {
 
 	// Start from nothing, so the first user is always id 1.
 	if _, err := conn.Exec(ctx, `
-		truncate users, posts, follows, jobs, likes, like_deltas, notifications, sessions, drafts
+		truncate users, posts, follows, jobs, likes, like_deltas, notifications, sessions, drafts, like_outbox
 		restart identity`); err != nil {
 		return err
 	}

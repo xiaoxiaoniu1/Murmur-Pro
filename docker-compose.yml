@@ -66,6 +66,22 @@ services:
       timeout: 2s
       retries: 15
 
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: murmur
+      RABBITMQ_DEFAULT_PASS: murmur
+    ports:
+      - "127.0.0.1:15672:5672"
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
   # our own code: two API servers, from one image
   api:
     build: .
@@ -80,6 +96,7 @@ services:
       IP_PER_MINUTE: ${IP_PER_MINUTE:-3000}
       IP_BURST: ${IP_BURST:-100}
       GIN_MODE: release
+      RABBITMQ_URL: amqp://murmur:murmur@rabbitmq:5672/
       AI_ENDPOINT: ${AI_ENDPOINT:-}
       AI_MODEL: ${AI_MODEL:-}
       AI_API_KEY: ${AI_API_KEY:-}
@@ -107,6 +124,7 @@ services:
     environment:
       DATABASE_URL: postgres://murmur:murmur@postgres:5432/murmur?sslmode=disable&connect_timeout=5
       REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://murmur:murmur@rabbitmq:5672/
     depends_on:
       api:
         condition: service_healthy
@@ -184,6 +202,7 @@ networks:
         - subnet: 172.30.0.0/24
 
 volumes:
+  rabbitdata:
   pgdata:
   promdata:
   replicadata:

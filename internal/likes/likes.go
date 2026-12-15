@@ -12,6 +12,7 @@ import (
 	"github.com/fiston-user/murmur/internal/jobs"
 	"github.com/fiston-user/murmur/internal/notify"
 	"github.com/fiston-user/murmur/internal/platform/httpx"
+	"github.com/fiston-user/murmur/internal/platform/tracing"
 	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,7 +20,8 @@ import (
 )
 
 type Handler struct {
-	db *pgxpool.Pool
+	db        *pgxpool.Pool
+	UseOutbox bool // enable RabbitMQ delivery for like notifications only
 }
 
 func New(db *pgxpool.Pool) *Handler {
@@ -49,8 +51,15 @@ func (h *Handler) Like(w http.ResponseWriter, r *http.Request) {
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		args := notify.LikeArgs{Liker: user, Post: post}
-		if err := jobs.Enqueue(r.Context(), tx, notify.Like, args); err != nil {
+		if h.UseOutbox {
+			_, err = tx.Exec(r.Context(), `
+				insert into like_outbox (actor_id, post_id, traceparent)
+				select $1, id, $3 from posts where id = $2 and user_id <> $1`,
+				user, post, tracing.Parent(r.Context()))
+		} else {
+			err = jobs.Enqueue(r.Context(), tx, notify.Like, notify.LikeArgs{Liker: user, Post: post})
+		}
+		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(r.Context(),

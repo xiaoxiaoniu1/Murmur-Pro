@@ -20,6 +20,7 @@ import (
 	"github.com/fiston-user/murmur/internal/posts"
 	"github.com/fiston-user/murmur/internal/timeline"
 	"github.com/fiston-user/murmur/internal/users"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -33,9 +34,14 @@ type app struct {
 }
 
 func newApp(t *testing.T) *app {
+	return newAppMode(t, false)
+}
+
+func newAppMode(t *testing.T, outbox bool) *app {
 	db := testdb.New(t)
 	reads := replica.New(db, nil, nil) // no replica: every read goes to db
 	u, p, l := users.New(db, nil), posts.New(db, reads), likes.New(db)
+	l.UseOutbox = outbox
 	n := notify.New(db, testdb.Redis(t))
 	w := jobs.NewWorker(db)
 	w.Handle(notify.Like, n.RunLike)
@@ -52,6 +58,58 @@ func newApp(t *testing.T) *app {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return &app{t: t, url: srv.URL, db: db, n: n, w: w}
+}
+
+func TestOutboxLike(t *testing.T) {
+	a := newAppMode(t, true)
+	ann, bob := a.signUp("ann"), a.signUp("bob")
+	a.must(http.StatusCreated, "POST", "/posts", ann, `{"body":"hello"}`, nil)
+	a.must(http.StatusNoContent, "POST", "/posts/1/like", ann, "", nil)
+	a.must(http.StatusNoContent, "POST", "/posts/1/like", bob, "", nil)
+	a.must(http.StatusNoContent, "POST", "/posts/1/like", bob, "", nil)
+	if a.count(`select count(*) from like_outbox`) != 1 || a.count(`select count(*) from jobs where kind = 'like'`) != 0 {
+		t.Fatal("one notification should wait in the outbox only")
+	}
+	ctx := t.Context()
+	var first, second pgtype.UUID
+	if err := a.db.QueryRow(ctx, `select event_id from like_outbox`).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	a.must(http.StatusNoContent, "DELETE", "/posts/1/like", bob, "", nil)
+	a.must(http.StatusNoContent, "POST", "/posts/1/like", bob, "", nil)
+	if err := a.db.QueryRow(ctx, `select event_id from like_outbox where event_id <> $1`, first).Scan(&second); err != nil {
+		t.Fatal(err)
+	}
+	a.settle()
+	if a.count(`select likes_count from posts where id = 1`) != 2 || a.count(`select count(*) from notifications`) != 0 {
+		t.Fatal("the PostgreSQL worker should fold likes without sending notifications")
+	}
+	// Reordering and redelivery must not affect the count or send another notification.
+	for _, id := range []pgtype.UUID{second, first, second} {
+		if err := a.n.RunOutboxLike(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.count(`select count(*) from like_outbox where processed_at is not null`) != 2 ||
+		a.count(`select count(*) from notifications where user_id = 1 and actor_id = 2`) != 1 {
+		t.Fatal("want two processed events and one notification")
+	}
+}
+
+func TestOutboxRollback(t *testing.T) {
+	a := newAppMode(t, true)
+	ann, bob := a.signUp("ann"), a.signUp("bob")
+	a.must(http.StatusCreated, "POST", "/posts", ann, `{"body":"hello"}`, nil)
+	// Force the last statement in Like to fail without advancing the sequence.
+	_, err := a.db.Exec(t.Context(), `
+		insert into like_deltas (id, post_id, delta) overriding system value values (1, 1, 1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.must(http.StatusInternalServerError, "POST", "/posts/1/like", bob, "", nil)
+	if a.count(`select count(*) from likes`) != 0 || a.count(`select count(*) from like_outbox`) != 0 {
+		t.Fatal("a failed transaction left a like or an outbox event")
+	}
 }
 
 // do sends one request and returns its status. A JSON answer is decoded into out (unless out is nil).

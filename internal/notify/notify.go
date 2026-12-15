@@ -15,6 +15,7 @@ import (
 	"github.com/fiston-user/murmur/internal/platform/httpx"
 	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -44,9 +45,57 @@ func (h *Handler) RunLike(ctx context.Context, payload []byte) error {
 	if err := json.Unmarshal(payload, &a); err != nil {
 		return err
 	}
+	n, err := insertLike(ctx, h.db, a)
+	if err == nil {
+		h.announce(ctx, n)
+	}
+	return err
+}
+
+// ErrUnknownLike identifies a message with no matching outbox event.
+var ErrUnknownLike = errors.New("unknown like event")
+
+// RunOutboxLike trusts only the event ID from the queue. PostgreSQL holds
+// both the original arguments and the receipt, even across redeliveries.
+func (h *Handler) RunOutboxLike(ctx context.Context, eventID pgtype.UUID) error {
+	var n likeNotice
+	err := pgx.BeginFunc(ctx, h.db, func(tx pgx.Tx) error {
+		var a LikeArgs
+		var done bool
+		err := tx.QueryRow(ctx, `
+			select actor_id, post_id, processed_at is not null
+			from like_outbox where event_id = $1 for update`, eventID).Scan(&a.Liker, &a.Post, &done)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUnknownLike
+		}
+		if err != nil || done {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update like_outbox set processed_at = now() where event_id = $1`, eventID); err != nil {
+			return err
+		}
+		n, err = insertLike(ctx, tx, a)
+		return err
+	})
+	if err == nil {
+		h.announce(ctx, n)
+	}
+	return err
+}
+
+type likeNotice struct {
+	author int64
+	event  live.Event
+}
+
+type querier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func insertLike(ctx context.Context, db querier, a LikeArgs) (likeNotice, error) {
 	var id, author int64
 	var actor string
-	err := h.db.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 		with told as (
 			insert into notifications (user_id, kind, actor_id, post_id)
 			select p.user_id, 'like', $1, p.id
@@ -58,17 +107,23 @@ func (h *Handler) RunLike(ctx context.Context, payload []byte) error {
 		select told.id, told.user_id, a.handle from told join users a on a.id = $1`,
 		a.Liker, a.Post).Scan(&id, &author, &actor)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // nobody to tell: it's their own post, or they have been told already
+		return likeNotice{}, nil // own post or already notified
 	}
 	if err != nil {
-		return err
+		return likeNotice{}, err
+	}
+	return likeNotice{author, event(id, Like, actor, a.Post)}, nil
+}
+
+func (h *Handler) announce(ctx context.Context, n likeNotice) {
+	if n.event.ID == 0 {
+		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
-	if err := live.Publish(ctx, h.rdb, author, event(id, Like, actor, a.Post)); err != nil {
-		slog.Warn("a notification was not announced", "id", id, "error", err)
+	if err := live.Publish(ctx, h.rdb, n.author, n.event); err != nil {
+		slog.Warn("a notification was not announced", "id", n.event.ID, "error", err)
 	}
-	return nil
 }
 
 // event is a notification, the way a stream sends it.
