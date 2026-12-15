@@ -2,9 +2,39 @@
 
 **基于 Go 的社交内容平台与 AI 创作助手**
 
-Murmur Pro 从[课程原版](https://github.com/xiaoxiaoniu1/Murmur-Original/tree/d271d17325375bd8ae28c3115f00f58fde6d050b)出发，围绕一条帖子的生命周期学习后端工程。第一版已经打通密码登录、站内选题、私有草稿、版本确认和异步分发。你可以先手写一条动态，再接入模型体验有来源的建议。
+Murmur Pro 从[课程原版](https://github.com/xiaoxiaoniu1/Murmur-Original/tree/d271d17325375bd8ae28c3115f00f58fde6d050b)出发，围绕一条帖子的生命周期学习后端工程。在 V1 的密码会话和私有草稿上，V2–V6 加入了数据库对照、缓存一致性、可靠消息、只读检索 Agent 和可重复的部署演练。未配置模型时也能手写草稿、发布、关注和点赞。
 
 [原版各集分支](https://github.com/xiaoxiaoniu1/Murmur-Original/branches/all) · [Go API](cmd/api) · [Worker](cmd/worker) · [Studio](web/src/features/studio/Studio.tsx) · [测试流程](.github/workflows/ci.yml) · [课程原文](README.upstream.md)
+
+## 六个阶段怎样配合学习
+
+| 阶段 | 代码和实验 | 要解释的问题 |
+| --- | --- | --- |
+| [V1 · 业务基础](https://github.com/xiaoxiaoniu1/Murmur-Pro/tree/codex/murmur-pro-v1) | Gin、密码会话、私有草稿、发布事务 | 为什么重复确认只发一条？ |
+| [V2 · 数据访问](docs/v2.md) | GORM 读取草稿，pgx 处理并发写入。`make lab` 比较 PostgreSQL 和 MySQL 8.4 | 为何同样的分页查询，加索引后两库的排序步骤仍然不同？ |
+| [V3 · 缓存](docs/v3.md) | Redis 有序集合、版本失效、合并重建、TTL 抖动和故障回源 | 旧的重建任务晚到时，会把刚取关的作者重新写回首页吗？ |
+| [V4 · 消息](docs/v4.md) | PostgreSQL 事务 Outbox、RabbitMQ 确认投递、消费去重、死信 | 如果通知已经写入，消费者来不及 ACK 就断开了会怎样？ |
+| [V5 · AI Agent](docs/v5.md) | Studio 的只读搜索、受限工具调用、引用校验和 `make eval` | 模型多搜一次，多花了几次请求？引用是否真的支持结论？ |
+| [V6 · 运行与恢复](docs/v6.md) | OpenTelemetry、Jaeger、自动化部署、压测、故障演练和备份恢复 | 能否从 API 找到异步消费记录，并在中间件故障后恢复？ |
+
+```mermaid
+flowchart LR
+  UI[Studio] --> API[Go · Gin]
+  API -->|人工确认| PG[(PostgreSQL)]
+  API -->|按需检索公开帖| AI[只读 Agent]
+  AI -->|建议和引用| UI
+  PG -->|发帖任务| W[Worker]
+  W -->|分发| R[(Redis 时间线)]
+  API -->|读取 Feed| R
+  PG -->|点赞 Outbox| MQ[RabbitMQ]
+  MQ -->|同一事件只处理一次| N[通知消费者]
+  N --> PG
+  API -. OTLP .-> J[Jaeger]
+  W -. OTLP .-> J
+  N -. OTLP .-> J
+```
+
+日常运行使用 PostgreSQL，MySQL 只参与独立实验。帖子分发和点赞通知故意保留两条不同的队列路径，便于观察事务边界和重试成本。
 
 ## 先跑通一条帖子
 
@@ -21,7 +51,7 @@ make ps
 3. 进入 **Studio**，写一条短文，点击 **Save draft**。刷新后从 **Recent drafts** 重新打开，修改保存到 v2。
 4. 点击 **Review post** 核对正文和版本，再点 **Confirm & publish**。只有正文公开，来源列表留给作者查阅。可在作者主页和关注者的首页核对结果。
 
-`make down` 会停止容器并保留数据卷。**`make seed` 会清空账号、会话、草稿和帖子等数据**，初次体验无需执行。原版和进阶版使用相同的默认端口，请分别启动并使用独立数据卷。升级已有数据前先备份，回退 0011 会删除草稿表，仍有密码账号时 0010 会拒绝回退。
+`make down` 会停止容器并保留数据卷。**`make seed` 会清空账号、会话、草稿和帖子等数据**，初次体验无需执行。运行过 `make lab` 后可用 `docker compose --profile lab stop mysql` 停止独立实验数据库。原版和进阶版使用相同的默认端口，请分别启动并使用独立数据卷。升级已有数据前先备份。回退 0013 会删除未处理的点赞事件，回退 0011 会删除草稿表，仍有密码账号时 0010 会拒绝回退。先读 [恢复说明](docs/v6.md)。
 
 ## 可选的 AI 创作助手
 
@@ -33,7 +63,7 @@ AI_MODEL=your-model-name
 AI_API_KEY=
 ```
 
-只有点击 **Ask AI** 才会向配置的服务发送选题和候选材料，包括最多 12 条关注对象的近期公开帖子、4 条自己的近期公开帖子。每条只包含帖子 ID、正文和是否本人所写。草稿、用户 key 和账号名字段不会发送，正文和选题中的个人信息仍可能被模型看到。
+点击 **Ask AI** 才会调用模型。默认模式发送选题、最多 12 条关注对象的近期公开帖子和 4 条自己的近期公开帖子。勾选 **Use Agent search** 后，模型可在本人及关注对象各自最近 50 条公开帖子中以关键词搜索两次，每次最多获得 4 条匹配结果。此模式需要模型支持工具调用，详见 [Agent 运行与评测](docs/v5.md)。每条只包含帖子 ID、正文和是否本人所写。草稿、用户 key 和账号名字段不会发送，正文和选题中的个人信息仍可能被模型看到。
 
 服务端核对返回的 1–3 个引用 ID 是否来自本次候选集。阅读原文后点击 **Use suggestion** 才会填入编辑区。引用存在并不能证明观点正确，仍需人工判断。模型没有保存或发布权限。
 
@@ -76,7 +106,8 @@ AI_API_KEY=
 本机 Go 版本见 [go.mod](go.mod)。先确保端口 5432 和 6379 连接的是本项目的练习实例。测试会重置 `murmur_test` 数据库内的业务表和 Redis 1 号库，各 Go 包串行执行。
 
 ```sh
-make test
+RABBITMQ_TEST_URL='amqp://murmur:murmur@127.0.0.1:15672/' make test
+make eval
 go vet ./...
 cd web
 npm run lint
@@ -86,16 +117,9 @@ npm run build
 
 当前版本适合本地学习。密码使用带盐的 Argon2id，数据库存储令牌摘要，浏览器沿用课程的 localStorage，已建立的实时连接会在断开或到期后重新认证。面向公网部署前还要评估浏览器凭据保护、实时连接主动撤销、HTTPS、备份恢复和负载上限。
 
-## 两版对照和下一步
+## 故障演练
 
-| 模块 | Murmur 原版 | 进阶版已实现 | 下一步实验 |
-| --- | --- | --- | --- |
-| HTTP | `net/http` | Gin 路由，复用原处理函数 | 对照路由开销与中间件顺序 |
-| 数据访问 | pgx、原生 SQL、PostgreSQL | 条件更新、行锁和事务内发布 | 仅用 GORM 重写一组草稿读写，比较 SQL 与执行计划。MySQL 单独做索引和事务对照 |
-| 缓存 | Redis 时间线和限流 | 增加账号、AI 限流与降级指标 | 模拟热点账号和缓存失效，核对 Feed 顺序和去重 |
-| 消息 | PostgreSQL 任务队列 | 帖子与任务同事务提交，阻止过期 Worker 覆盖新领取结果 | 先把点赞通知接到 RabbitMQ，验证 Outbox 补发和消费者去重 |
-| 用户 | 永久 key | 密码会话、单会话退出、草稿归属 | 设备管理、主动断开已注销的实时流 |
-| 工程与 AI | 课程测试、监控和压测 | 前后端 CI 配置、带来源的选题和人工确认 | 建立固定评测集，比较直接提示和受限工具调用的 Agent，记录有效引用、延迟与成本 |
+在端口空闲的独立练习环境中，先运行 `make web` 再运行 `make drill`。脚本启动临时 Compose 项目，检查双库计划、跨进程追踪、首页压测、Redis 失联、RabbitMQ 停机补发、Worker 重启和异库恢复，结束时清理临时卷。完整步骤和验收标准见 [V6](docs/v6.md)。
 
 ## 来源
 
