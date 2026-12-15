@@ -84,6 +84,11 @@ func run(private string) error {
 		return fmt.Errorf("BIG_ACCOUNT: %w", err)
 	}
 	timelines := timeline.New(pool, rdb, big)
+	const cacheHelp = "Feed cache reads, rebuilds and SQL fallbacks."
+	metrics.Counter(reg, "murmur_timeline_total", cacheHelp, timelines.Hits.Load, "result", "hit")
+	metrics.Counter(reg, "murmur_timeline_total", cacheHelp, timelines.Misses.Load, "result", "miss")
+	metrics.Counter(reg, "murmur_timeline_total", cacheHelp, timelines.Rebuilds.Load, "result", "rebuild")
+	metrics.Counter(reg, "murmur_timeline_total", cacheHelp, timelines.Fallbacks.Load, "result", "fallback")
 
 	// Reads that may be a moment old go to the replica, when there is one.
 	var spare *pgxpool.Pool
@@ -169,7 +174,7 @@ func run(private string) error {
 	route(mux, "GET", "/notifications", authed(n.List))
 	route(mux, "GET", "/notifications/unread", authed(n.Unread))
 	route(mux, "POST", "/notifications/read", writes(n.Read))
-	f := feed.New(reads, timelines)
+	f := feed.New(pool, timelines)
 	route(mux, "GET", "/feed", authed(f.List))
 	hub := live.NewHub()
 	go hub.Subscribe(ctx, rdb)

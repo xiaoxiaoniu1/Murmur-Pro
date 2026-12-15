@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/fiston-user/murmur/internal/platform/httpx"
-	"github.com/fiston-user/murmur/internal/platform/replica"
 	"github.com/fiston-user/murmur/internal/timeline"
 	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Post is one post in a feed, with its author's handle.
@@ -31,12 +31,12 @@ type Page struct {
 }
 
 type Handler struct {
-	reads *replica.Reads
-	tl    *timeline.Store
+	db *pgxpool.Pool
+	tl *timeline.Store
 }
 
-func New(reads *replica.Reads, tl *timeline.Store) *Handler {
-	return &Handler{reads: reads, tl: tl}
+func New(db *pgxpool.Pool, tl *timeline.Store) *Handler {
+	return &Handler{db: db, tl: tl}
 }
 
 // List returns a page of the caller's home feed, newest first.
@@ -56,13 +56,14 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		cursor = id
 	}
-	db := h.reads.For(r.Context(), users.ID(r.Context()))
-	ids, err := h.tl.Page(r.Context(), db, users.ID(r.Context()), cursor, limit+1)
+	// The Redis page can be newer than a replica. Hydrate from the primary
+	// so a missing row cannot truncate the cursor.
+	ids, err := h.tl.Page(r.Context(), users.ID(r.Context()), cursor, limit+1)
 	if err != nil {
 		httpx.ServerError(w, r, err)
 		return
 	}
-	rows, _ := db.Query(r.Context(), `
+	rows, _ := h.db.Query(r.Context(), `
 		select p.id, u.handle, p.body, p.created_at, p.likes_count,
 			exists (select 1 from likes where post_id = p.id and user_id = $2)
 		from posts p

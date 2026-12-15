@@ -6,11 +6,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/fiston-user/murmur/internal/live"
 	"github.com/jackc/pgx/v5"
@@ -25,9 +28,11 @@ const Max = 800
 const ttl = 7 * 24 * time.Hour
 
 type Store struct {
-	db  *pgxpool.Pool
-	rdb *redis.Client
-	big int // followers that make an account big: its posts are pulled, not pushed
+	builds                            singleflight.Group
+	Hits, Misses, Rebuilds, Fallbacks atomic.Int64
+	db                                *pgxpool.Pool
+	rdb                               *redis.Client
+	big                               int // followers that make an account big: its posts are pulled, not pushed
 }
 
 func New(db *pgxpool.Pool, rdb *redis.Client, big int) *Store {
@@ -41,7 +46,8 @@ func key(user int64) string {
 
 // add puts a post into a timeline that exists. A reader without one gets none.
 var add = redis.NewScript(`
-if redis.call('EXISTS', KEYS[1]) == 0 then
+local state = redis.call('GET', KEYS[2])
+if not state or string.match(state, '^%d+') ~= ARGV[3] or redis.call('EXISTS', KEYS[1]) == 0 then
 	return 0
 end
 redis.call('ZADD', KEYS[1], ARGV[1], ARGV[1])
@@ -51,26 +57,42 @@ return redis.call('ZREMRANGEBYRANK', KEYS[1], 1, -ARGV[2] - 1)`)
 func (s *Store) Push(ctx context.Context, author, post int64) error {
 	// A big account gets no rows here: its posts are pulled when a feed is read.
 	rows, _ := s.db.Query(ctx, `
-		select follower_id
-		from follows
+		select f.follower_id, reader.feed_revision
+		from follows f join users reader on reader.id = f.follower_id
 		where followee_id = $1
 		  and (select followers_count from users where id = $1) < $2`, author, s.big)
-	followers, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	type reader struct{ ID, Revision int64 }
+	followers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[reader])
 	if err != nil || len(followers) == 0 {
 		return err
 	}
+	// A partition can keep old Redis data alive past all job retries.
+	// Invalidate even on a partially successful pipeline, then allow the job to retry.
+	invalidate := func(cause error) error {
+		ids := make([]int64, len(followers))
+		for i, r := range followers {
+			ids[i] = r.ID
+		}
+		repair, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, e := s.db.Exec(repair, "update users set feed_revision=nextval('feed_revision_seq') where id=any($1)", ids)
+		return errors.Join(cause, e)
+	}
 	// Redis gets the script once. After that, the pipeline calls it by its hash.
 	if err := add.Load(ctx, s.rdb).Err(); err != nil {
-		return err
+		return invalidate(err)
 	}
 	news := live.Event{Kind: "post", Data: fmt.Appendf(nil, `{"post_id":%d}`, post)}
 	pipe := s.rdb.Pipeline()
-	for _, id := range followers {
-		add.EvalSha(ctx, pipe, []string{key(id)}, post, Max)
+	for _, reader := range followers {
+		id := reader.ID
+		add.EvalSha(ctx, pipe, keys(id), post, Max, reader.Revision)
 		live.Publish(ctx, pipe, id, news)
 	}
-	_, err = pipe.Exec(ctx)
-	return err
+	if _, err = pipe.Exec(ctx); err != nil {
+		return invalidate(err)
+	}
+	return nil
 }
 
 // FanOut is the kind of job that pushes one post to its author's followers.
@@ -92,26 +114,25 @@ func (s *Store) RunFanOut(ctx context.Context, payload []byte) error {
 }
 
 // Page returns up to n post ids below cursor from a reader's feed, newest first.
-// What Redis doesn't hold is read from db. A missing timeline is built on the primary.
-func (s *Store) Page(ctx context.Context, db *pgxpool.Pool, user, cursor int64, n int) ([]int64, error) {
-	below := redis.ZRangeArgs{
-		Key: key(user), Start: "(" + strconv.FormatInt(cursor, 10), Stop: 0,
-		ByScore: true, Rev: true, Count: int64(n),
-	}
-	var ids []int64
-	err := s.rdb.ZRangeArgs(ctx, below).ScanSlice(&ids)
-	if err == nil && len(ids) == 0 { // not even the marker: there's no timeline
-		if err = s.build(ctx, user); err == nil {
-			err = s.rdb.ZRangeArgs(ctx, below).ScanSlice(&ids)
-		}
-	}
-	if err != nil {
+// What Redis doesn't hold is read from the primary. A missing timeline is built on the primary.
+func (s *Store) Page(ctx context.Context, user, cursor int64, n int) ([]int64, error) {
+	// Follow changes commit a new revision even when Redis is unavailable.
+	var revision int64
+	if err := s.db.QueryRow(ctx, "select feed_revision from users where id=$1", user).Scan(&revision); err != nil {
 		return nil, err
 	}
-	if len(ids) < n || ids[n-1] == 0 { // the timeline ends here: Postgres has the rest
-		return s.fromFollows(ctx, db, user, cursor, n, 0)
+	ids, err := s.cached(ctx, user, revision, cursor, n)
+	if err != nil || len(ids) == 0 {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.Fallbacks.Add(1)
+		return s.fromFollows(ctx, s.db, user, cursor, n, 0)
 	}
-	pulled, err := s.fromFollows(ctx, db, user, cursor, n, s.big)
+	if len(ids) < n || ids[n-1] == 0 { // the timeline ends here: Postgres has the rest
+		return s.fromFollows(ctx, s.db, user, cursor, n, 0)
+	}
+	pulled, err := s.fromFollows(ctx, s.db, user, cursor, n, s.big)
 	if err != nil {
 		return nil, err
 	}
@@ -149,28 +170,11 @@ func (s *Store) fromFollows(
 	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
-// build fills a reader's timeline from Postgres.
-func (s *Store) build(ctx context.Context, user int64) error {
-	// The marker goes in first. From here on the timeline exists, so new posts reach it.
-	zs := []redis.Z{{Score: 0, Member: 0}}
-	if err := s.rdb.ZAdd(ctx, key(user), zs...).Err(); err != nil {
-		return err
-	}
-	ids, err := s.fromFollows(ctx, s.db, user, math.MaxInt64, Max, 0)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		zs = append(zs, redis.Z{Score: float64(id), Member: id})
-	}
-	pipe := s.rdb.Pipeline()
-	pipe.ZAdd(ctx, key(user), zs...)
-	pipe.Expire(ctx, key(user), ttl)
-	_, err = pipe.Exec(ctx)
-	return err
-}
+// BigThreshold is the fan-out boundary used when an unfollow moves an
+// author from pull back to push. Remaining readers then need a fresh snapshot.
+func (s *Store) BigThreshold() int { return s.big }
 
-// Drop forgets a reader's timeline. Their next read builds it again.
+// Drop is an optimization. A stale version cannot be read even if DEL fails.
 func (s *Store) Drop(ctx context.Context, user int64) error {
-	return s.rdb.Del(ctx, key(user)).Err()
+	return s.rdb.Del(ctx, keys(user)...).Err()
 }

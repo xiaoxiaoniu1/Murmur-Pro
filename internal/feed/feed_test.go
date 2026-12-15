@@ -37,7 +37,7 @@ func newClient(t *testing.T) *client {
 	db, rdb := testdb.New(t), testdb.Redis(t)
 	tl := timeline.New(db, rdb, 2)
 	reads := replica.New(db, nil, rdb) // no replica: every read goes to db
-	u, p, f := users.New(db, tl), posts.New(db, reads), feed.New(reads, tl)
+	u, p, f := users.New(db, tl), posts.New(db, reads), feed.New(db, tl)
 	w := jobs.NewWorker(db)
 	w.Handle(timeline.FanOut, tl.RunFanOut)
 	n := notify.New(db, rdb)
@@ -46,6 +46,7 @@ func newClient(t *testing.T) *client {
 	mux.HandleFunc("POST /users", u.Create)
 	mux.HandleFunc("POST /posts", u.Auth(p.Create))
 	mux.HandleFunc("POST /users/{handle}/follow", u.Auth(u.Follow))
+	mux.HandleFunc("DELETE /users/{handle}/follow", u.Auth(u.Unfollow))
 	mux.HandleFunc("GET /feed", u.Auth(f.List))
 	mux.HandleFunc("GET /users/{handle}/posts", u.Maybe(p.List))
 	mux.HandleFunc("POST /posts/{id}/like", u.Auth(likes.New(db).Like))
@@ -195,6 +196,17 @@ func TestBigAccount(t *testing.T) {
 	c.call("GET", "/feed?limit=1", bob, "", http.StatusOK, &page)
 	if len(page.Posts) != 1 || page.Posts[0].ID != 4 {
 		t.Fatalf("page = %+v, want post 4, pulled from a big account", page.Posts)
+	}
+	// Alice falls below the threshold. Bob must not lose her previously pulled posts.
+	c.call("DELETE", "/users/alice/follow", carol, "", http.StatusNoContent, nil)
+	c.call("GET", "/feed?limit=1", bob, "", http.StatusOK, &page)
+	if len(page.Posts) != 1 || page.Posts[0].ID != 4 {
+		t.Fatalf("lost a post after the pull to push transition: %+v", page)
+	}
+	c.call("DELETE", "/users/alice/follow", bob, "", http.StatusNoContent, nil)
+	c.call("GET", "/feed?limit=1", bob, "", http.StatusOK, &page)
+	if len(page.Posts) != 1 || page.Posts[0].ID != 3 {
+		t.Fatalf("unfollow did not invalidate the timeline: %+v", page)
 	}
 }
 
