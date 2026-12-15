@@ -2,9 +2,11 @@
 package posts
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -40,27 +42,39 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		Body string `json:"body"`
 	}
 	err := httpx.Decode(w, r, &in)
-	if n := utf8.RuneCountInString(in.Body); err != nil || n < 1 || n > 280 {
+	if err != nil || !ValidBody(in.Body) {
 		httpx.Error(w, http.StatusBadRequest, "body must be 1 to 280 characters")
 		return
 	}
-	post := Post{UserID: users.ID(r.Context()), Body: in.Body}
-	// The post and its job are saved together, or not at all.
+	var post Post
 	err = pgx.BeginFunc(r.Context(), h.db, func(tx pgx.Tx) error {
-		err := tx.QueryRow(r.Context(),
-			`insert into posts (user_id, body) values ($1, $2) returning id, created_at`,
-			post.UserID, post.Body).Scan(&post.ID, &post.CreatedAt)
-		if err != nil {
-			return err
-		}
-		args := timeline.FanOutArgs{Author: post.UserID, Post: post.ID}
-		return jobs.Enqueue(r.Context(), tx, timeline.FanOut, args)
+		var err error
+		post, err = Insert(r.Context(), tx, users.ID(r.Context()), in.Body)
+		return err
 	})
 	if err != nil {
 		httpx.ServerError(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, post)
+}
+
+func ValidBody(body string) bool {
+	n := utf8.RuneCountInString(body)
+	return n >= 1 && n <= 280 && !strings.ContainsRune(body, 0)
+}
+
+// Insert saves a post and its fan-out job in the caller's transaction.
+func Insert(ctx context.Context, tx pgx.Tx, user int64, body string) (Post, error) {
+	post := Post{UserID: user, Body: body}
+	err := tx.QueryRow(ctx,
+		`insert into posts (user_id, body) values ($1, $2) returning id, created_at`,
+		user, body).Scan(&post.ID, &post.CreatedAt)
+	if err != nil {
+		return Post{}, err
+	}
+	args := timeline.FanOutArgs{Author: user, Post: post.ID}
+	return post, jobs.Enqueue(ctx, tx, timeline.FanOut, args)
 }
 
 // Listed is a post in a list: by whom, how many like it, and if the caller does.

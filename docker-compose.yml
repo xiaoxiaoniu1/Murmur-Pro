@@ -63,6 +63,10 @@ services:
       TRUSTED_PROXIES: 172.30.0.0/24
       IP_PER_MINUTE: ${IP_PER_MINUTE:-3000}
       IP_BURST: ${IP_BURST:-100}
+      GIN_MODE: release
+      AI_ENDPOINT: ${AI_ENDPOINT:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy

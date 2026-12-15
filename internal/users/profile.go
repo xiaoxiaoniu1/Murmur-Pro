@@ -31,7 +31,11 @@ func (p *Profiles) Me(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"id": id, "handle": handle})
+	out := map[string]any{"id": id, "handle": handle}
+	if r.Context().Value(sessionKey{}) != nil {
+		out["session"] = true
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
 
 // Profile is one account, the way its page shows it.

@@ -48,6 +48,11 @@ func (rec *recorder) Unwrap() http.ResponseWriter {
 	return rec.ResponseWriter
 }
 
+// Gin looks for http.Flusher directly when a live stream sends an event.
+func (rec *recorder) Flush() {
+	_ = http.NewResponseController(rec.ResponseWriter).Flush()
+}
+
 // Wrap measures every request that goes through next.
 func (m *HTTP) Wrap(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -45,7 +45,7 @@ func New(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(pool.Close)
 	if _, err := pool.Exec(ctx, `
-		truncate users, posts, follows, jobs, likes, like_deltas, notifications
+		truncate users, posts, follows, jobs, likes, like_deltas, notifications, sessions, drafts
 		restart identity`); err != nil {
 		t.Fatalf("empty the tables: %v", err)
 	}

@@ -15,7 +15,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fiston-user/murmur/internal/drafts"
 	"github.com/fiston-user/murmur/internal/feed"
+	"github.com/fiston-user/murmur/internal/ideas"
 	"github.com/fiston-user/murmur/internal/likes"
 	"github.com/fiston-user/murmur/internal/live"
 	"github.com/fiston-user/murmur/internal/notify"
@@ -107,14 +109,24 @@ func run(private string) error {
 	if err != nil {
 		return err
 	}
+	accountLimit, err := limiter(rdb, "account", 10, 20)
+	if err != nil {
+		return err
+	}
+	ideaLimit, err := limiter(rdb, "idea", 3, 6)
+	if err != nil {
+		return err
+	}
 	const away = "1 while this limit is counted in this server's memory, because Redis is away."
 	metrics.Gauge(reg, "murmur_ratelimit_fallback", away, perIP.Away, "limit", "ip")
 	metrics.Gauge(reg, "murmur_ratelimit_fallback", away, perUser.Away, "limit", "user")
+	metrics.Gauge(reg, "murmur_ratelimit_fallback", away, accountLimit.Away, "limit", "account")
+	metrics.Gauge(reg, "murmur_ratelimit_fallback", away, ideaLimit.Away, "limit", "idea")
 	byUser := func(r *http.Request) string { return strconv.FormatInt(users.ID(r.Context()), 10) }
 
-	mux := http.NewServeMux()
+	mux := newRouter()
 	u := users.New(pool, timelines)
-	u.Remember = time.Minute
+	u.Remember = time.Minute // Legacy keys only. Password sessions always use the primary.
 	// Signed in: first who it is, then if they have a token left.
 	authed := func(next http.HandlerFunc) http.HandlerFunc {
 		return u.Auth(ratelimit.Limit(perUser, byUser, next))
@@ -126,31 +138,41 @@ func run(private string) error {
 			next(w, r)
 		})
 	}
-	mux.HandleFunc("POST /users", u.Create)
+	route(mux, "POST", "/users", ratelimit.Limit(accountLimit, trusted.ByIP, u.Create))
+	route(mux, "POST", "/login", ratelimit.Limit(accountLimit, trusted.ByIP, u.Login))
+	route(mux, "POST", "/logout", u.Auth(u.Logout))
 	pr := users.NewProfiles(pool, reads)
-	mux.HandleFunc("GET /me", authed(pr.Me))
-	mux.HandleFunc("GET /users/{handle}", u.Maybe(pr.Show))
-	mux.HandleFunc("GET /suggestions", authed(pr.Suggest))
-	mux.HandleFunc("POST /users/{handle}/follow", writes(u.Follow))
-	mux.HandleFunc("DELETE /users/{handle}/follow", writes(u.Unfollow))
+	route(mux, "GET", "/me", authed(pr.Me))
+	route(mux, "GET", "/users/:handle", u.Maybe(pr.Show))
+	route(mux, "GET", "/suggestions", authed(pr.Suggest))
+	route(mux, "POST", "/users/:handle/follow", writes(u.Follow))
+	route(mux, "DELETE", "/users/:handle/follow", writes(u.Unfollow))
 	p := posts.New(pool, reads)
-	mux.HandleFunc("POST /posts", writes(p.Create))
-	mux.HandleFunc("GET /users/{handle}/posts", u.Maybe(p.List))
+	route(mux, "POST", "/posts", writes(p.Create))
+	route(mux, "GET", "/users/:handle/posts", u.Maybe(p.List))
+	d := drafts.New(pool)
+	route(mux, "GET", "/drafts", authed(d.List))
+	route(mux, "GET", "/drafts/:id", authed(d.Get))
+	route(mux, "POST", "/drafts", authed(d.Save))
+	route(mux, "PUT", "/drafts/:id", authed(d.Save))
+	route(mux, "POST", "/drafts/:id/publish", writes(d.Publish))
+	suggestions := ideas.New(pool, os.Getenv("AI_ENDPOINT"), os.Getenv("AI_MODEL"), os.Getenv("AI_API_KEY"))
+	route(mux, "POST", "/ideas", authed(ratelimit.Limit(ideaLimit, byUser, suggestions.Suggest)))
 	l := likes.New(pool)
-	mux.HandleFunc("POST /posts/{id}/like", writes(l.Like))
-	mux.HandleFunc("DELETE /posts/{id}/like", writes(l.Unlike))
+	route(mux, "POST", "/posts/:id/like", writes(l.Like))
+	route(mux, "DELETE", "/posts/:id/like", writes(l.Unlike))
 	n := notify.New(pool, rdb)
-	mux.HandleFunc("GET /notifications", authed(n.List))
-	mux.HandleFunc("GET /notifications/unread", authed(n.Unread))
-	mux.HandleFunc("POST /notifications/read", writes(n.Read))
+	route(mux, "GET", "/notifications", authed(n.List))
+	route(mux, "GET", "/notifications/unread", authed(n.Unread))
+	route(mux, "POST", "/notifications/read", writes(n.Read))
 	f := feed.New(reads, timelines)
-	mux.HandleFunc("GET /feed", authed(f.List))
+	route(mux, "GET", "/feed", authed(f.List))
 	hub := live.NewHub()
 	go hub.Subscribe(ctx, rdb)
 	metrics.Gauge(reg, "murmur_live_streams", "Streams that are open on this server.", hub.Open)
 	metrics.Counter(reg, "murmur_live_dropped_total", "Streams we let go of.", hub.Dropped)
 	lv := &live.Handler{Done: ctx.Done(), Hub: hub, User: users.ID, Missed: n.Since}
-	mux.HandleFunc("GET /live", authed(lv.Stream))
+	route(mux, "GET", "/live", authed(lv.Stream))
 	measured := metrics.NewHTTP(reg)
 
 	srv := &http.Server{
