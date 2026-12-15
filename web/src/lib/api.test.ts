@@ -73,3 +73,23 @@ test('after two waits, a 429 is an error the screen shows', async () => {
   expect(await done).toBe(429)
   expect(fetch).toHaveBeenCalledTimes(3)
 })
+
+test('a rate-limited draft cannot be retried under another login', async () => {
+  vi.useFakeTimers()
+  setSession({ token: 'one', handle: 'alice' })
+  const fetch = vi
+    .fn()
+    .mockResolvedValue(new Response(null, { status: 429 }))
+  vi.stubGlobal('fetch', fetch)
+
+  const done = request('/drafts', {
+    method: 'POST',
+    json: { body: 'private' },
+  }).catch((e: Error) => e.message)
+  await vi.advanceTimersByTimeAsync(1)
+  setSession({ token: 'two', handle: 'bob' })
+  await vi.advanceTimersByTimeAsync(1000)
+
+  expect(await done).toBe('Account changed.')
+  expect(fetch).toHaveBeenCalledTimes(1)
+})

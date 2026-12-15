@@ -1,22 +1,12 @@
-import {
-  QueryCache,
-  QueryClient,
-  QueryClientProvider,
-} from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router'
 import './index.css'
-import { ApiError, signOut } from './lib/api'
+import { ApiError, sessionKey } from './lib/api'
 import { router } from './routes'
 
 const client = new QueryClient({
-  // A token the server doesn't know any more: start again.
-  queryCache: new QueryCache({
-    onError: (e) => {
-      if (e instanceof ApiError && e.status === 401) signOut()
-    },
-  }),
   defaultOptions: {
     queries: {
       // 60 requests a minute is the budget. The stream says what
@@ -29,6 +19,11 @@ const client = new QueryClient({
         n < 2 && !(e instanceof ApiError && e.status < 500),
     },
   },
+})
+
+// Changing account in another tab must also discard this editor and stream.
+window.addEventListener('storage', (event) => {
+  if (event.key === sessionKey || event.key === null) location.reload()
 })
 
 createRoot(document.getElementById('root')!).render(

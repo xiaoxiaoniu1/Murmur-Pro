@@ -5,6 +5,7 @@ import { Welcome } from './features/auth/Welcome'
 import { Home } from './features/feed/Home'
 import { Notifications } from './features/notifications/Notifications'
 import { Profile } from './features/profile/Profile'
+import { Studio } from './features/studio/Studio'
 import { getSession } from './lib/api'
 
 // Without a token everything is the welcome page, and with one the
@@ -20,6 +21,7 @@ export const router = createBrowserRouter([
     Component: Layout,
     children: [
       { index: true, Component: Home },
+      { path: 'studio', Component: Studio },
       { path: 'u/:handle', Component: Profile },
       { path: 'notifications', Component: Notifications },
       { path: '*', Component: NotFound },

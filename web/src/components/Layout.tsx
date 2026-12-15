@@ -1,5 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
-import { Bell, House, User, type LucideIcon } from 'lucide-react'
+import {
+  Bell,
+  House,
+  PenLine,
+  User,
+  type LucideIcon,
+} from 'lucide-react'
 import { NavLink, Outlet } from 'react-router'
 import { useLive } from '../features/live/useLive'
 import { unreadOptions } from '../features/notifications/unread'
@@ -53,6 +59,7 @@ export function Layout() {
           murmur<span className="text-accent-ink">.</span>
         </p>
         {link('/', House, 'Home')}
+        {link('/studio', PenLine, 'Studio')}
         {link('/notifications', Bell, 'Notifications', unread)}
         {link(`/u/${handle}`, User, 'Profile')}
         <Settings
@@ -62,7 +69,7 @@ export function Layout() {
         />
       </nav>
 
-      <main className="min-h-dvh pb-16 sm:border-x sm:border-line sm:pb-0">
+      <main className="min-h-dvh min-w-0 pb-16 sm:border-x sm:border-line sm:pb-0">
         <Outlet />
       </main>
 

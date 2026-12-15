@@ -6,7 +6,7 @@ Vite into static files that nginx serves next to the API.
 ## Run it
 
 ```sh
-make up && make seed   # the whole system, and 100,000 users
+make up                # the whole system, no seed required
 make web               # build into web/dist, served on :8088
 make web-dev           # or: http://localhost:5173, with hot reload
 ```
@@ -14,8 +14,17 @@ make web-dev           # or: http://localhost:5173, with hot reload
 In that order: until `make web` has run, `web/dist` is empty and
 port 8088 answers 404. A new build needs no restart of nginx.
 
-Sign in with a seeded key, `seed-token-N` for `userN` (try 16726, a
-quiet account, or 363, who follows 199), or create an account.
+Create an account or, if you already ran `make seed` on a disposable
+database, use the key `seed-token-N` for `userN`. Seeding clears existing
+posts, accounts, drafts and sessions. A password
+of 15–128 characters gives you a 24-hour session. Leave it blank when
+joining to receive a permanent key. Save that key before continuing.
+
+In **Studio**, save a private draft and reopen it under **Recent drafts**.
+Choose **Review post** to check the saved text, then **Confirm & publish**
+to post it. Only **Ask AI** sends the topic and recent public posts to the
+configured model. Suggestions need your approval, and the list of sources
+stays private. Writing and publishing work without a model.
 
 `npm test -- --run` runs the tests once, `npm run lint` and
 `npm run build` check the rest, `npm run format` formats.
@@ -38,6 +47,7 @@ src/
     ui/               Avatar, Notice, More, Toasts
   features/
     auth/             welcome, sign up, sign in
+    studio/           private drafts, optional AI suggestions, review and publish
     feed/             home, composer, posts and likes
     profile/          profile, follow, who to follow
     notifications/    the list and the unread count

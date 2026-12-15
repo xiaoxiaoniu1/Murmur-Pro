@@ -1,7 +1,7 @@
 import { toast } from './toast'
 
 // What the API answers with.
-export type Me = { id: number; handle: string }
+export type Me = { id: number; handle: string; session?: boolean }
 export type Post = {
   id: number
   handle: string
@@ -34,16 +34,36 @@ export type Notes = {
 }
 
 // The key and whose it is, kept together: the app never has to ask.
-type Session = { token: string; handle: string }
-const key = 'murmur.session'
+type Session = { token: string; handle: string; session?: boolean }
+export const sessionKey = 'murmur.session'
 export function getSession(): Session | null {
-  return JSON.parse(localStorage.getItem(key) ?? 'null')
+  return JSON.parse(localStorage.getItem(sessionKey) ?? 'null')
 }
 export const setSession = (session: Session) =>
-  localStorage.setItem(key, JSON.stringify(session))
-export function signOut() {
-  localStorage.removeItem(key)
-  location.assign('/welcome') // a fresh start: no cache, no stream
+  localStorage.setItem(sessionKey, JSON.stringify(session))
+function forgetSession() {
+  localStorage.removeItem(sessionKey)
+  location.replace('/welcome') // a fresh start: no cache, no stream
+}
+
+export async function signOut() {
+  const current = getSession()
+  if (current?.session) {
+    try {
+      await request(
+        '/logout',
+        { method: 'POST', signal: AbortSignal.timeout(5000) },
+        0,
+      )
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) {
+        window.alert(
+          'Signing out here. Could not confirm that the server revoked this session.',
+        )
+      }
+    }
+  }
+  if (current?.token === getSession()?.token) forgetSession()
 }
 
 export class ApiError extends Error {
@@ -72,12 +92,16 @@ export async function request<T>(
     init.body = JSON.stringify(json)
   }
   const res = await fetch(`/api${path}`, { ...init, headers })
+  if (token !== getSession()?.token) throw new Error('Account changed.')
+  if (token && res.status === 401) forgetSession()
   if (res.status === 429 && waits > 0) {
     // Out of tokens: wait as long as the server says, then go again.
     // Twice at most; after that the screen says so.
     const wait = Number(res.headers.get('Retry-After')) || 1
     toast(`Busy moment. Trying again in ${wait}s.`)
     await sleep(wait * 1000)
+    if (token !== getSession()?.token)
+      throw new Error('Account changed.')
     return request(path, { json, ...init }, waits - 1)
   }
   if (!res.ok) {
