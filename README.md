@@ -1,12 +1,12 @@
-# Murmur Pro
+# PulseFeed
 
-**基于 Go 的高并发社交内容平台与只读 AI 创作系统**
+**基于 Go 的高并发社交信息流平台与只读 AI 创作系统**
 
-Murmur Pro 是一个围绕社交动态全生命周期构建的全栈后端与辅助创作系统，覆盖多实例会话鉴权与吊销、草稿乐观锁并发控制与幂等发布、推拉结合（Push/Pull）Redis 时间线缓存一致性、PostgreSQL 事务 Outbox + RabbitMQ 可靠事件投递、受限工具调用与来源引用核验的只读 AI Studio，以及基于 OpenTelemetry 的跨进程全链路追踪。
+PulseFeed 是一个围绕社交动态全生命周期构建的全栈后端与辅助创作系统，覆盖多实例会话鉴权与吊销、草稿乐观锁并发控制与幂等发布、推拉结合（Push/Pull）Redis 时间线缓存一致性、PostgreSQL 事务 Outbox + RabbitMQ 可靠事件投递、受限工具调用与来源引用核验的只读 AI Studio，以及基于 OpenTelemetry 的跨进程全链路追踪。
 
 ## 系统架构
 
-![Murmur Pro System Architecture](docs/images/murmur-pro-architecture.jpg)
+![PulseFeed System Architecture](docs/images/pulsefeed-architecture.jpg)
 
 ## 核心工程特性
 
@@ -31,7 +31,7 @@ Murmur Pro 是一个围绕社交动态全生命周期构建的全栈后端与辅
 ## 目录结构
 
 ```text
-Murmur-Pro/
+PulseFeed/
 ├── cmd/
 │   ├── api/                 # Gin + net/http API 服务入口 (:8080)
 │   ├── worker/              # PostgreSQL 行锁队列分发与计数折算后台进程
