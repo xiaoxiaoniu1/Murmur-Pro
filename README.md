@@ -1,44 +1,75 @@
 # Murmur Pro
 
-**基于 Go 的社交内容平台与 AI 创作助手**
+**基于 Go 的高并发社交内容平台与只读 AI 创作系统**
 
-Murmur Pro 从[课程原版](https://github.com/xiaoxiaoniu1/Murmur-Original/tree/d271d17325375bd8ae28c3115f00f58fde6d050b)出发，围绕一条帖子的生命周期学习后端工程。在 V1 的密码会话和私有草稿上，V2–V6 加入了数据库对照、缓存一致性、可靠消息、只读检索 Agent 和可重复的部署演练。未配置模型时也能手写草稿、发布、关注和点赞。
+Murmur Pro 是一个围绕社交动态全生命周期构建的全栈后端与辅助创作系统，覆盖多实例会话鉴权与吊销、草稿乐观锁并发控制与幂等发布、推拉结合（Push/Pull）Redis 时间线缓存一致性、PostgreSQL 事务 Outbox + RabbitMQ 可靠事件投递、受限工具调用与来源引用核验的只读 AI Studio，以及基于 OpenTelemetry 的跨进程全链路追踪。
 
-[原版各集分支](https://github.com/xiaoxiaoniu1/Murmur-Original/branches/all) · [Go API](cmd/api) · [Worker](cmd/worker) · [Studio](web/src/features/studio/Studio.tsx) · [测试流程](.github/workflows/ci.yml) · [课程原文](README.upstream.md)
+## 系统架构
 
-## 六个阶段怎样配合学习
+![Murmur Pro System Architecture](docs/images/murmur-pro-architecture.jpg)
 
-| 阶段 | 代码和实验 | 要解释的问题 |
-| --- | --- | --- |
-| [V1 · 业务基础](https://github.com/xiaoxiaoniu1/Murmur-Pro/tree/codex/murmur-pro-v1) | Gin、密码会话、私有草稿、发布事务 | 为什么重复确认只发一条？ |
-| [V2 · 数据访问](docs/v2.md) | GORM 读取草稿，pgx 处理并发写入。`make lab` 比较 PostgreSQL 和 MySQL 8.4 | 为何同样的分页查询，加索引后两库的排序步骤仍然不同？ |
-| [V3 · 缓存](docs/v3.md) | Redis 有序集合、版本失效、合并重建、TTL 抖动和故障回源 | 旧的重建任务晚到时，会把刚取关的作者重新写回首页吗？ |
-| [V4 · 消息](docs/v4.md) | PostgreSQL 事务 Outbox、RabbitMQ 确认投递、消费去重、死信 | 如果通知已经写入，消费者来不及 ACK 就断开了会怎样？ |
-| [V5 · AI Agent](docs/v5.md) | Studio 的只读搜索、受限工具调用、引用校验和 `make eval` | 模型多搜一次，多花了几次请求？引用是否真的支持结论？ |
-| [V6 · 运行与恢复](docs/v6.md) | OpenTelemetry、Jaeger、自动化部署、压测、故障演练和备份恢复 | 能否从 API 找到异步消费记录，并在中间件故障后恢复？ |
+## 核心工程特性
 
-```mermaid
-flowchart LR
-  UI[Studio] --> API[Go · Gin]
-  API -->|人工确认| PG[(PostgreSQL)]
-  API -->|按需检索公开帖| AI[只读 Agent]
-  AI -->|建议和引用| UI
-  PG -->|发帖任务| W[Worker]
-  W -->|分发| R[(Redis 时间线)]
-  API -->|读取 Feed| R
-  PG -->|点赞 Outbox| MQ[RabbitMQ]
-  MQ -->|同一事件只处理一次| N[通知消费者]
-  N --> PG
-  API -. OTLP .-> J[Jaeger]
-  W -. OTLP .-> J
-  N -. OTLP .-> J
+- **多实例会话鉴权与精细化限流（[`internal/users`](internal/users) · [`internal/ratelimit`](internal/ratelimit)）**
+  - 密码采用带盐 `Argon2id` 哈希，服务端仅持久化会话令牌摘要，支持多端独立登录与跨 API 实例即时会话吊销（`POST /logout`）。
+  - 基于 Redis 原子更新实现多实例共享令牌桶限流，并对 AI 生成接口按用户维度实施独立突发与速率配额保护。
+- **草稿乐观并发控制与幂等发布事务（[`internal/drafts`](internal/drafts) · [`internal/posts`](internal/posts)）**
+  - 读取路径通过 `GORM` 复用 `pgx` 主连接池完成结构化投影，写入路径通过 `pgx` 条件更新（`WHERE id = $1 AND user_id = $2 AND version = $3`）拦截多端并发编辑覆盖冲突（返回 `409 Conflict`）。
+  - 确认发布通过 `SELECT ... FOR UPDATE` 锁定目标草稿，在同一 PostgreSQL 事务中原子写入正式动态、时间线分发任务与发布回执，保证客户端超时重试或高并发重复提交仅产生唯一动态记录（详见 [数据访问与双库执行计划对照](docs/v2.md)）。
+- **推拉结合时间线与防旧回填缓存（[`internal/timeline`](internal/timeline) · [`cmd/worker`](cmd/worker)）**
+  - 普通作者动态采用异步写扩散（Push 至活跃粉丝 Redis `ZSET`），高粉大账号动态在读时按需拉取归并（Pull），兼顾写入放大与读取延迟。
+  - 集成版本失效、并发重建合并、TTL 随机抖动与数据库回源降级，通过任务领取代数与时间窗口防止慢 Worker 迟到回填已取关作者的过期数据（详见 [缓存一致性设计](docs/v3.md)）。
+- **事务 Outbox + RabbitMQ 可靠通知投递（[`internal/outbox`](internal/outbox) · [`internal/notify`](internal/notify)）**
+  - 点赞关系、计数增量与 `like_outbox` 事件同事务落库；独立中继进程基于 `FOR UPDATE SKIP LOCKED` 租约领取事件并等待 RabbitMQ `Publisher Confirm` 投递至持久化仲裁队列，异常消息自动转入死信队列（DLQ）。
+  - 消费端基于事件 UUID 与唯一约束实现幂等去重落库，配合 SSE 实时流（`Last-Event-ID` 断线补读）实现至少一次投递下的精确单次通知展示（详见 [可靠消息与恢复机制](docs/v4.md)）。
+- **零写权限的只读 AI 创作助手（[`internal/ideas`](internal/ideas)）**
+  - 支持直接上下文模式与受限 Agent 检索模式（最多 2 轮只读 `search_public_posts` 工具调用、单次请求总超时与累计 Token 硬上限保护）。
+  - 服务端强制校验模型返回的引用帖子 ID 是否属于当前候选集，拒绝虚构或越权引用；模型不具备草稿保存或动态发布权限，所有写库动作均须由用户显式确认触发（详见 [只读 Agent 边界与评测](docs/v5.md)）。
+- **全链路可观测性与故障恢复演练（[`internal/platform/tracing`](internal/platform/tracing) · [`deploy/`](deploy)）**
+  - 通过 OpenTelemetry 将 `traceparent` 从 Gin HTTP 入口透传至 PostgreSQL 任务表、Outbox 表与 RabbitMQ 消息头，在 Jaeger 中串联同步请求与异步消费完整链路，并提供一键混沌与恢复验证脚本 `make drill`（详见 [可观测性与故障演练](docs/v6.md)）。
+
+## 目录结构
+
+```text
+Murmur-Pro/
+├── cmd/
+│   ├── api/                 # Gin + net/http API 服务入口 (:8080)
+│   ├── worker/              # PostgreSQL 行锁队列分发与计数折算后台进程
+│   ├── listen/              # Outbox 中继与通知流监听进程
+│   └── seed/                # 测试基准数据初始化工具
+├── internal/
+│   ├── users/               # Argon2id 认证与服务端会话管理
+│   ├── drafts/              # 草稿 CRUD、乐观锁版本控制与确认发布事务
+│   ├── posts/               # 动态存储与关联查询
+│   ├── timeline/            # Redis ZSET 写扩散、大账号读合并与缓存防回填
+│   ├── jobs/                # PostgreSQL 行锁任务领取、超时回收与重试控制
+│   ├── likes/               # 点赞事务、增量缓冲与 Outbox 事件写入
+│   ├── outbox/              # RabbitMQ Publisher Confirm 投递与幂等消费
+│   ├── notify/              # 通知持久化与去重
+│   ├── live/                # SSE 实时推送与断线补读流
+│   ├── ideas/               # 只读 AI 选题 Agent、引用校验与离线评测集
+│   ├── ratelimit/           # Redis 分布式令牌桶限流器
+│   └── platform/            # Postgres/读写副本、Redis、Prometheus 指标与 OTel 追踪封装
+├── db/
+│   ├── migrations/          # 版本化 SQL Schema 迁移脚本
+│   └── lab/                 # PostgreSQL vs MySQL 8.4 索引执行计划与行锁对照基准
+├── web/                     # React + TypeScript 前端与 AI Studio 工作台
+├── load/                    # k6 性能与混合负载压测脚本
+├── deploy/                  # Nginx、Prometheus、Jaeger 等容器化部署配置
+├── docs/                    # 核心子系统设计与故障演练文档
+└── docker-compose.yml       # 全栈本地编排清单
 ```
 
-日常运行使用 PostgreSQL，MySQL 只参与独立实验。帖子分发和点赞通知故意保留两条不同的队列路径，便于观察事务边界和重试成本。
+## 快速开始
 
-## 先跑通一条帖子
+### 1. 环境依赖
 
-准备 Docker Compose、Make 和 Node.js 24。在仓库根目录执行以下命令，前端构建完成后打开 [localhost:8088](http://localhost:8088)。
+- Go（版本见 [`go.mod`](go.mod)）
+- Node.js 22+ / 24+
+- Docker & Docker Compose
+- GNU Make
+
+### 2. 构建并启动全栈服务
 
 ```sh
 make web
@@ -46,83 +77,62 @@ make up
 make ps
 ```
 
-1. 注册一个账号。密码为 15–128 个字符，登录会话有效期 24 小时。留空会创建课程版永久 key，需自行保存。
-2. 在 **Home** 写一条公开动态，例如“今天给 Go 后台任务加了重试”。用另一个浏览器的测试账号关注作者，稍后可查收新帖。
-3. 进入 **Studio**，写一条短文，点击 **Save draft**。刷新后从 **Recent drafts** 重新打开，修改保存到 v2。
-4. 点击 **Review post** 核对正文和版本，再点 **Confirm & publish**。只有正文公开，来源列表留给作者查阅。可在作者主页和关注者的首页核对结果。
+启动完成后打开浏览器访问 `http://localhost:8088`（Web 网关端口 `8088`，直连后端 API 端口 `8080`）：
 
-`make down` 会停止容器并保留数据卷。**`make seed` 会清空账号、会话、草稿和帖子等数据**，初次体验无需执行。运行过 `make lab` 后可用 `docker compose --profile lab stop mysql` 停止独立实验数据库。原版和进阶版使用相同的默认端口，请分别启动并使用独立数据卷。升级已有数据前先备份。回退 0013 会删除未处理的点赞事件，回退 0011 会删除草稿表，仍有密码账号时 0010 会拒绝回退。先读 [恢复说明](docs/v6.md)。
+1. **账号与会话**：使用账号名与密码（15–128 字符）注册登录，获取 24 小时有效期 Bearer 会话。
+2. **动态与时间线**：在 **Home** 发布公开动态或关注其他账号，验证实时流通知与首页 Feed 分发。
+3. **草稿与版本控制**：在 **Studio** 创建并多次编辑草稿（自动递增 `version`），点击 **Review post → Confirm & publish** 原子发布指定版本。
 
-## 可选的 AI 创作助手
+停止服务并保留数据卷：
 
-在仓库根目录新建已忽略的 `.env`，填写支持 Chat Completions 和 JSON 对象输出的模型服务。下面的地址仅作示例，需替换为完整端点。使用本地模型时请确保 API 容器能访问该地址。修改后重新执行 `make up`。
+```sh
+make down
+```
+
+### 3. 配置 AI 创作助手（可选）
+
+在项目根目录创建 `.env`（已被 `.gitignore` 忽略），填入兼容 OpenAI Chat Completions（支持 JSON 输出与 Tool Calling）的模型服务端点后重新执行 `make up`：
 
 ```dotenv
 AI_ENDPOINT=https://your-provider.example/v1/chat/completions
 AI_MODEL=your-model-name
-AI_API_KEY=
+AI_API_KEY=your-api-key
 ```
 
-点击 **Ask AI** 才会调用模型。默认模式发送选题、最多 12 条关注对象的近期公开帖子和 4 条自己的近期公开帖子。勾选 **Use Agent search** 后，模型可在本人及关注对象各自最近 50 条公开帖子中以关键词搜索两次，每次最多获得 4 条匹配结果。此模式需要模型支持工具调用，详见 [Agent 运行与评测](docs/v5.md)。每条只包含帖子 ID、正文和是否本人所写。草稿、用户 key 和账号名字段不会发送，正文和选题中的个人信息仍可能被模型看到。
+未配置模型服务时，`POST /ideas` 返回 `503 Service Unavailable`，不影响手写草稿、发帖、关注与通知等全部核心业务链路。
 
-服务端核对返回的 1–3 个引用 ID 是否来自本次候选集。阅读原文后点击 **Use suggestion** 才会填入编辑区。引用存在并不能证明观点正确，仍需人工判断。模型没有保存或发布权限。
+## 核心接口一览
 
-| 调用结果 | 如何处理 |
+直连 API（`:8080`）或经 Web 反向代理（`:8088/api`）访问，鉴权请求携带 `Authorization: Bearer <token>`：
+
+| 方法与路径 | 功能说明 |
 | --- | --- |
-| `503` 未配置模型 | 直接使用手写草稿，或检查模型地址和名称 |
-| `422` 没有相关材料 | 先发帖或关注有内容的用户，再换个选题 |
-| `429` 请求过快 | 按 `Retry-After` 等待。AI 单独按用户限流，默认突发 3 次，每分钟补充 6 次 |
-| `502` 响应无效或上游失败，`504` 模型超时 | 检查模型配置、输出和来源。单次请求预算为 8 秒 |
+| `POST /users` · `POST /login` · `POST /logout` | 账号注册、密码会话签发与跨实例即时会话吊销 |
+| `POST /posts` · `GET /feed` | 直接发布公开动态、游标分页读取混合时间线 Feed |
+| `POST /ideas` | 提交选题生成创作建议与来源引用（支持 `direct` 与 `agent` 检索模式） |
+| `POST /drafts` · `GET /drafts` · `GET /drafts/:id` | 创建私有草稿、查询未发布草稿列表及带引用原文的草稿详情 |
+| `PUT /drafts/:id` | 携带预期 `version` 乐观锁更新草稿（版本不匹配返回 `409`） |
+| `POST /drafts/:id/publish` | 锁定并原子发布指定版本草稿（并发或超时重复确认幂等返回同一帖子 ID） |
 
-## 第二遍怎样学 Go 和后端
+## 自动化测试与故障演练
 
-第一遍跟着视频在 [Murmur-Original](https://github.com/xiaoxiaoniu1/Murmur-Original) 从 `ep01` 到 `ep26` 跑通注册、关注、发帖、时间线和通知。第二遍先对照原版 `POST /posts` 与进阶版 `POST /drafts/:id/publish`，两条路径共用 [posts.Insert](internal/posts/posts.go)。沿着下面的问题读代码，每次只改变一个条件。
-
-| 顺序 | 读哪些代码 | 动手验证 |
-| --- | --- | --- |
-| 1 · HTTP 和 Go 函数 | [路由](cmd/api/router.go) · [路由测试](cmd/api/router_test.go) | 跟踪 Gin 路径参数怎样进入 `net/http` 处理函数。确认不同用户共用一个 Prometheus 路由标签，实时流能立即送达首条消息 |
-| 2 · 身份与上下文 | [认证中间件](internal/users/users.go) · [密码与会话](internal/users/sessions.go) | 同一账号登录两次，退出其中一次。旧会话在另一实例请求 `GET /me` 得到 401，第二次登录仍有效 |
-| 3 · SQL 与并发 | [草稿表](db/migrations/0011_drafts.up.sql) · [草稿处理](internal/drafts/drafts.go) | 两个标签页打开同一版草稿。先保存的升版，另一个得到 409 并保留本地编辑。换账号读取得到 404 |
-| 4 · 事务与重试 | [发布测试](internal/drafts/drafts_test.go) · [任务队列](internal/jobs/jobs.go) | 同一版本并发确认 8 次，首次返回 201，重试返回 200 和同一个帖子 ID。让入队失败，检查帖子和发布标记一起回滚 |
-| 5 · Worker 与 Redis | [超时回收测试](internal/jobs/retry_test.go) · [时间线](internal/timeline/timeline.go) | 让旧 Worker 在任务被重新领取后返回，观察领取次数和时间如何保护新任务。再追踪帖子 ID 如何进入粉丝时间线 |
-| 6 · 模型调用与边界 | [选题接口](internal/ideas/ideas.go) · [模拟模型测试](internal/ideas/ideas_test.go) | 让模型返回重复或虚构的来源 ID，检查错误响应和数据库行数。测试无需模型密钥 |
-
-### 用接口复现版本冲突
-
-可在浏览器开发者工具中观察以下请求。直连 API 端口为 `8080`，通过 Web 端口 `8088` 时路径前加 `/api`。登录后使用 `Authorization: Bearer <token>`。
-
-| 方法与路径 | 请求或结果 |
-| --- | --- |
-| `POST /users`、`POST /login` | 提交 `handle` 和 `password` 获取当前会话。注册省略密码可创建旧式 key |
-| `POST /ideas` | `{"topic":"Go 后台任务如何重试"}` 返回建议、理由和来源 |
-| `POST /drafts` | `{"body":"第一次尝试","source_ids":[]}` 返回草稿 ID 和 `version=1` |
-| `GET /drafts`、`GET /drafts/:id` | 列出最近 50 条未发布草稿，或按 ID 获取自己的草稿和来源 |
-| `PUT /drafts/:id` | `{"version":1,"body":"修改后再发布","source_ids":[]}` 保存为 v2，再发送相同请求得到 409 |
-| `POST /drafts/:id/publish` | 先发 `{"version":1}` 得到 409，改发 `{"version":2}` 发布。服务端只用已保存的正文 |
-| `POST /logout` | 吊销当前密码会话。永久 key 退出只清除本机登录状态 |
-
-## 回归测试与适用范围
-
-本机 Go 版本见 [go.mod](go.mod)。先确保端口 5432 和 6379 连接的是本项目的练习实例。测试会重置 `murmur_test` 数据库内的业务表和 Redis 1 号库，各 Go 包串行执行。
+运行全套 Go 竞态集成测试、AI 引用离线评测、前端检查及端到端混沌恢复演练：
 
 ```sh
+# Go 单元与集成测试（含 RabbitMQ Outbox 恢复测试）
 RABBITMQ_TEST_URL='amqp://murmur:murmur@127.0.0.1:15672/' make test
+
+# 只读 Agent 工具调度与引用核验离线评测
 make eval
 go vet ./...
-cd web
-npm run lint
-npm test -- --run
-npm run build
+
+# 前端静态检查、单测与生产构建
+cd web && npm run lint && npm test -- --run && npm run build
+
+# 独立临时环境全链路压测与中间件故障恢复演练（PostgreSQL/MySQL/Redis/RabbitMQ/Jaeger）
+make drill
 ```
 
-当前版本适合本地学习。密码使用带盐的 Argon2id，数据库存储令牌摘要，浏览器沿用课程的 localStorage，已建立的实时连接会在断开或到期后重新认证。面向公网部署前还要评估浏览器凭据保护、实时连接主动撤销、HTTPS、备份恢复和负载上限。
+## 许可证
 
-## 故障演练
-
-在端口空闲的独立练习环境中，先运行 `make web` 再运行 `make drill`。脚本启动临时 Compose 项目，检查双库计划、跨进程追踪、首页压测、Redis 失联、RabbitMQ 停机补发、Worker 重启和异库恢复，结束时清理临时卷。完整步骤和验收标准见 [V6](docs/v6.md)。
-
-## 来源
-
-本项目基于 [dev-marker/murmur](https://github.com/dev-marker/murmur) 的 [Go System Design 课程](https://www.fiston.dev/courses/go-system-design-build-a-social-network-backend)，保留上游提交历史、[原始说明](README.upstream.md) 和 [MIT 许可证](LICENSE)。
-
-Copyright (c) 2026 dev-marker
+本项目采用 [MIT License](LICENSE)。
