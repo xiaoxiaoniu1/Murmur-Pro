@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -102,19 +103,93 @@ func (h *Handler) Unlike(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Fold adds every delta that waits to its post's count, and deletes it, in one statement.
-// So a delta is counted once, or it's still waiting. It returns how many posts changed.
+// Fold drains available deltas and returns the number of post updates across batches.
 func Fold(ctx context.Context, db *pgxpool.Pool) (int64, error) {
-	tag, err := db.Exec(ctx, `
-		with gone as (
-			delete from like_deltas returning post_id, delta
-		), sums as (
-			select post_id, sum(delta) as n from gone group by post_id
-		)
-		update posts p set likes_count = p.likes_count + s.n
-		from sums s
-		where p.id = s.post_id`)
-	return tag.RowsAffected(), err
+	const limit = 2048
+	var total int64
+	for {
+		claimed, changed, err := foldBatch(ctx, db, limit)
+		if err != nil {
+			return total, err
+		}
+		total += changed
+		if claimed < limit {
+			return total, nil
+		}
+	}
+}
+
+// Each batch deletes and applies its deltas atomically. Workers can claim
+// disjoint deltas for the same posts, so all lock those posts in ID order.
+func foldBatch(ctx context.Context, db *pgxpool.Pool, limit int) (claimed, changed int64, err error) {
+	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			delete from like_deltas
+			where id in (
+				select id from like_deltas
+				order by id
+				limit $1
+				for update skip locked
+			)
+			returning post_id, delta`, limit)
+		if err != nil {
+			return err
+		}
+		byPost := make(map[int64]int64)
+		for rows.Next() {
+			var postID int64
+			var delta int16
+			if err := rows.Scan(&postID, &delta); err != nil {
+				rows.Close()
+				return err
+			}
+			claimed++
+			byPost[postID] += int64(delta)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if claimed == 0 {
+			return nil
+		}
+
+		postIDs := make([]int64, 0, len(byPost))
+		for id, sum := range byPost {
+			if sum != 0 {
+				postIDs = append(postIDs, id)
+			}
+		}
+		if len(postIDs) == 0 {
+			return nil
+		}
+		slices.Sort(postIDs)
+		deltas := make([]int64, len(postIDs))
+		for i, id := range postIDs {
+			deltas[i] = byPost[id]
+		}
+
+		lockRows, err := tx.Query(ctx,
+			`select id from posts where id = any($1) order by id asc for no key update`, postIDs)
+		if err != nil {
+			return err
+		}
+		lockRows.Close()
+		if err := lockRows.Err(); err != nil {
+			return err
+		}
+
+		tag, err := tx.Exec(ctx, `
+			update posts p
+			set likes_count = p.likes_count + u.n
+			from unnest($1::bigint[], $2::bigint[]) as u(id, n)
+			where p.id = u.id`, postIDs, deltas)
+		if err != nil {
+			return err
+		}
+		changed = tag.RowsAffected()
+		return nil
+	})
+	return claimed, changed, err
 }
 
 // FoldEvery folds again and again, until ctx is cancelled.

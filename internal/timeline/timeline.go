@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -53,46 +54,94 @@ end
 redis.call('ZADD', KEYS[1], ARGV[1], ARGV[1])
 return redis.call('ZREMRANGEBYRANK', KEYS[1], 1, -ARGV[2] - 1)`)
 
-// Push adds a post to the timelines of the people who follow its author.
+const pushBatchSize = 500
+
+type follower struct{ ID, Revision int64 }
+
+// Push notifies followers of a post and updates timelines for small authors.
 func (s *Store) Push(ctx context.Context, author, post int64) error {
-	// A big account gets no rows here: its posts are pulled when a feed is read.
+	var count int
+	err := s.db.QueryRow(ctx, "select followers_count from users where id = $1", author).Scan(&count)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	news := live.Event{Kind: "post", Data: fmt.Appendf(nil, `{"post_id":%d}`, post)}
+	if count >= s.big {
+		return s.notifyFollowers(ctx, author, news)
+	}
+
 	rows, _ := s.db.Query(ctx, `
 		select f.follower_id, reader.feed_revision
 		from follows f join users reader on reader.id = f.follower_id
-		where followee_id = $1
-		  and (select followers_count from users where id = $1) < $2`, author, s.big)
-	type reader struct{ ID, Revision int64 }
-	followers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[reader])
+		where f.followee_id = $1
+		order by f.follower_id`, author)
+	followers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[follower])
 	if err != nil || len(followers) == 0 {
 		return err
 	}
-	// A partition can keep old Redis data alive past all job retries.
-	// Invalidate even on a partially successful pipeline, then allow the job to retry.
-	invalidate := func(cause error) error {
-		ids := make([]int64, len(followers))
-		for i, r := range followers {
-			ids[i] = r.ID
-		}
-		repair, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		_, e := s.db.Exec(repair, "update users set feed_revision=nextval('feed_revision_seq') where id=any($1)", ids)
-		return errors.Join(cause, e)
-	}
-	// Redis gets the script once. After that, the pipeline calls it by its hash.
 	if err := add.Load(ctx, s.rdb).Err(); err != nil {
-		return invalidate(err)
+		return s.invalidate(ctx, followers, err)
 	}
-	news := live.Event{Kind: "post", Data: fmt.Appendf(nil, `{"post_id":%d}`, post)}
-	pipe := s.rdb.Pipeline()
-	for _, reader := range followers {
-		id := reader.ID
-		add.EvalSha(ctx, pipe, keys(id), post, Max, reader.Revision)
-		live.Publish(ctx, pipe, id, news)
-	}
-	if _, err = pipe.Exec(ctx); err != nil {
-		return invalidate(err)
+	for len(followers) > 0 {
+		batch := followers[:min(pushBatchSize, len(followers))]
+		pipe := s.rdb.Pipeline()
+		for _, f := range batch {
+			add.EvalSha(ctx, pipe, keys(f.ID), post, Max, f.Revision)
+			live.Publish(ctx, pipe, f.ID, news)
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
+			return s.invalidate(ctx, followers, err)
+		}
+		followers = followers[len(batch):]
 	}
 	return nil
+}
+
+// A failed pipeline may have applied only some writes. Invalidate that batch
+// and all pending batches, releasing row locks between updates.
+func (s *Store) invalidate(ctx context.Context, pending []follower, cause error) error {
+	for batch := range slices.Chunk(pending, pushBatchSize) {
+		ids := make([]int64, len(batch))
+		for i, f := range batch {
+			ids[i] = f.ID
+		}
+		repair, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		_, err := s.db.Exec(repair, "update users set feed_revision=nextval('feed_revision_seq') where id=any($1)", ids)
+		cancel()
+		if err != nil {
+			cause = errors.Join(cause, err)
+		}
+	}
+	return cause
+}
+
+// Big authors' posts are pulled on read. A missed live event needs no repair.
+func (s *Store) notifyFollowers(ctx context.Context, author int64, news live.Event) error {
+	var after int64
+	for {
+		rows, _ := s.db.Query(ctx, `
+			select follower_id from follows
+			where followee_id = $1 and follower_id > $2
+			order by follower_id limit $3`, author, after, pushBatchSize)
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		pipe := s.rdb.Pipeline()
+		for _, id := range ids {
+			live.Publish(ctx, pipe, id, news)
+		}
+		if _, err := pipe.Exec(ctx); err != nil {
+			slog.Warn("failed to publish live post", "author", author, "followers", len(ids), "err", err)
+		}
+		if len(ids) < pushBatchSize {
+			return nil
+		}
+		after = ids[len(ids)-1]
+	}
 }
 
 // FanOut is the kind of job that pushes one post to its author's followers.
@@ -118,7 +167,14 @@ func (s *Store) RunFanOut(ctx context.Context, payload []byte) error {
 func (s *Store) Page(ctx context.Context, user, cursor int64, n int) ([]int64, error) {
 	// Follow changes commit a new revision even when Redis is unavailable.
 	var revision int64
-	if err := s.db.QueryRow(ctx, "select feed_revision from users where id=$1", user).Scan(&revision); err != nil {
+	var hasBig bool
+	if err := s.db.QueryRow(ctx, `
+		select u.feed_revision, exists (
+			select 1 from follows f
+			join users a on a.id = f.followee_id
+			where f.follower_id = u.id and a.followers_count >= $2
+		)
+		from users u where u.id = $1`, user, s.big).Scan(&revision, &hasBig); err != nil {
 		return nil, err
 	}
 	ids, err := s.cached(ctx, user, revision, cursor, n)
@@ -131,6 +187,9 @@ func (s *Store) Page(ctx context.Context, user, cursor int64, n int) ([]int64, e
 	}
 	if len(ids) < n || ids[n-1] == 0 { // the timeline ends here: Postgres has the rest
 		return s.fromFollows(ctx, s.db, user, cursor, n, 0)
+	}
+	if !hasBig {
+		return ids[:min(n, len(ids))], nil
 	}
 	pulled, err := s.fromFollows(ctx, s.db, user, cursor, n, s.big)
 	if err != nil {

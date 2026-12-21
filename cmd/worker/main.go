@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/jobs"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/likes"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/notify"
@@ -22,6 +24,7 @@ import (
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/redisx"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/tracing"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/timeline"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
 func main() {
@@ -90,21 +93,44 @@ func run(private string) error {
 	w.Handle(timeline.FanOut, timelines.RunFanOut)
 	n := notify.New(pool, rdb)
 	w.Handle(notify.Like, n.RunLike)
+	var background sync.WaitGroup
 	if url := os.Getenv("RABBITMQ_URL"); url != "" {
-		done := make(chan struct{})
-		go func() { defer close(done); outbox.Run(ctx, pool, n, url) }()
-		defer func() { stop(); <-done }()
+		background.Go(func() { outbox.Run(ctx, pool, n, url) })
 	}
-	go likes.FoldEvery(ctx, pool, time.Second)
+	background.Go(func() { likes.FoldEvery(ctx, pool, time.Second) })
+	background.Go(func() { prune(ctx, pool) })
 	hl := health.New(pool.Ping)
-	go func() {
+	background.Go(func() {
 		if err := metrics.Serve(ctx, private, reg, hl.Routes); err != nil {
 			slog.Error("the private port is closed", "error", err)
 			stop()
 		}
-	}()
+	})
 	slog.Info("working", "workers", workers, "connections", pool.Config().MaxConns, "private", private)
 	w.Run(ctx, workers, time.Second, timeout, grace)
 	slog.Info("shutting down")
+	stop()
+	background.Wait()
 	return nil
+}
+
+func prune(ctx context.Context, pool *pgxpool.Pool) {
+	tick := time.NewTicker(5 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if _, err := users.PruneExpiredSessions(ctx, pool, 1000); err != nil && ctx.Err() == nil {
+				slog.Warn("prune expired sessions", "error", err)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if _, err := outbox.PruneProcessed(ctx, pool, 7*24*time.Hour, 1000); err != nil && ctx.Err() == nil {
+				slog.Warn("prune processed outbox events", "error", err)
+			}
+		}
+	}
 }

@@ -11,9 +11,16 @@ import (
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	return strings.ReplaceAll(s, `_`, `\_`)
+}
+
 // The only tool. The authenticated principal never comes from the model.
 // Match literal text in at most 50 recent posts per author, including the caller.
 func (h *Handler) search(ctx context.Context, query string) ([]source, error) {
+	// Limit IDs before matching, leaving the LIKE predicate on the indexed table.
 	rows, err := h.db.Query(ctx, `
 		with authors as (
 			select $1::bigint as id
@@ -23,10 +30,11 @@ func (h *Handler) search(ctx context.Context, query string) ([]source, error) {
 		select p.id, u.handle, p.body, u.id = $1
 		from authors a join users u on u.id = a.id
 		cross join lateral (
-			select id, body from posts where user_id = a.id order by id desc limit 50
-		) p
-		where strpos(lower(p.body), lower($2::text)) > 0
-		order by p.id desc limit 4`, users.ID(ctx), query)
+			select id from posts where user_id = a.id order by id desc limit 50
+		) recent
+		join posts p on p.id = recent.id
+		where lower(p.body) like '%' || lower($2::text) || '%' escape E'\\'
+		order by p.id desc limit 4`, users.ID(ctx), escapeLike(query))
 	if err != nil {
 		return nil, err
 	}

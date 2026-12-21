@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
 
@@ -82,8 +83,81 @@ func TestHubCrowd(t *testing.T) {
 		})
 	}
 	crowd.Wait()
-	if len(h.streams) != 0 {
-		t.Fatalf("%d users still have streams, want none", len(h.streams))
+	if len(h.streams) != 0 || h.Open() != 0 {
+		t.Fatalf("%d users and %d streams left, want none", len(h.streams), h.Open())
+	}
+}
+
+func TestPublishShards(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{})
+	defer rdb.Close()
+	pipe := rdb.Pipeline()
+	for user, want := range map[int64]string{
+		0: "pulsefeed:live:0", 15: "pulsefeed:live:15", 16: "pulsefeed:live:0",
+		17: "pulsefeed:live:1", -1: "pulsefeed:live:15",
+	} {
+		if err := Publish(t.Context(), pipe, user, like(5)); err != nil {
+			t.Fatal(err)
+		}
+		if got := pipe.Cmds()[0].Args()[1]; got != want {
+			t.Fatalf("user %d routed to %s, want %s", user, got, want)
+		}
+		pipe.Discard()
+	}
+}
+
+func TestShardSubscriptions(t *testing.T) {
+	h := NewHub()
+	for range 2 { // initial subscription, then reconnect
+		early := h.Register(1)
+		for i := range 16 {
+			h.receive(&redis.Subscription{Kind: "subscribe", Channel: channels[i], Count: i + 1})
+			if i < 15 && h.Open() != 1 {
+				t.Fatalf("reset after only %d acknowledgements", i+1)
+			}
+		}
+		if h.Open() != 0 {
+			t.Fatal("no reset after all acknowledgements")
+		}
+		if _, ok := <-early; ok {
+			t.Fatal("early stream received an event")
+		}
+		on := h.Register(1)
+		const payload = `{"user":1,"id":5,"kind":"like"}`
+		h.receive(&redis.Message{Channel: "pulsefeed:live:2", Payload: payload})
+		if len(on) != 0 {
+			t.Fatal("message from an idle shard was processed")
+		}
+		h.receive(&redis.Message{Channel: "pulsefeed:live:1", Payload: payload})
+		if len(on) != 1 || (<-on).ID != 5 {
+			t.Fatal("first message after subscription was lost")
+		}
+		h.Unregister(1, on)
+	}
+}
+
+func TestShardStreams(t *testing.T) {
+	h := NewHub()
+	slow, other := h.Register(1), h.Register(17)
+	if !h.listening(1) || h.listening(2) || h.Open() != 2 {
+		t.Fatal("wrong shard counts after registration")
+	}
+	for range buffer + 1 {
+		h.Deliver(1, like(1))
+	}
+	h.Unregister(1, slow)
+	if !h.listening(1) || h.Open() != 1 || h.Dropped() != 1 || len(other) != 0 {
+		t.Fatal("dropping a stream affected another user in the same shard")
+	}
+	h.Reset()
+	fresh := h.Register(17)
+	h.Unregister(17, other)
+	if !h.listening(1) || h.Open() != 1 {
+		t.Fatal("late unregister affected a new stream")
+	}
+	h.Unregister(17, fresh)
+	if h.listening(1) || h.Open() != 0 {
+		t.Fatal("empty shard still listening")
 	}
 }
 

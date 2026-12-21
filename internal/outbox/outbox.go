@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -18,7 +19,10 @@ import (
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/tracing"
 )
 
-const queue = "pulsefeed.likes.v1"
+const (
+	queue     = "pulsefeed.likes.v1"
+	batchSize = 64
+)
 
 // Run keeps separate connections so publisher flow control cannot block ACKs.
 func Run(ctx context.Context, db *pgxpool.Pool, h *notify.Handler, url string) {
@@ -108,71 +112,159 @@ func relay(ctx context.Context, db *pgxpool.Pool, ch *amqp.Channel, name string)
 	if err := ch.Confirm(false); err != nil {
 		return err
 	}
-	returns := ch.NotifyReturn(make(chan amqp.Return, 1))
+	returns := ch.NotifyReturn(make(chan amqp.Return, batchSize))
 	closed := ch.NotifyClose(make(chan *amqp.Error, 1))
 	for ctx.Err() == nil {
-		err := relayOne(ctx, db, ch, returns, name)
-		if errors.Is(err, pgx.ErrNoRows) {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-closed:
-				return amqp.ErrClosed
-			case <-time.After(250 * time.Millisecond):
-				continue
-			}
-		}
+		n, err := relayBatch(ctx, db, ch, returns, name, batchSize)
 		if err != nil {
 			return err
+		}
+		if n == batchSize {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-closed:
+			return amqp.ErrClosed
+		case <-time.After(250 * time.Millisecond):
 		}
 	}
 	return ctx.Err()
 }
 
 func relayOne(ctx context.Context, db *pgxpool.Pool, ch *amqp.Channel, returns <-chan amqp.Return, name string) error {
-	var id, parent string
-	err := db.QueryRow(ctx, `
-		update like_outbox set attempts = attempts + 1, next_attempt_at = now() + interval '15 seconds'
-		where event_id = (
-			select event_id from like_outbox
-			where published_at is null and processed_at is null and next_attempt_at <= now()
-			order by next_attempt_at, event_id
-			limit 1
-			for update skip locked
-		) returning event_id::text, traceparent`).Scan(&id, &parent)
-	if err != nil {
-		return err
+	n, err := relayBatch(ctx, db, ch, returns, name, 1)
+	if err == nil && n == 0 {
+		return pgx.ErrNoRows
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	confirmation, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", name, true, false, amqp.Publishing{
-		DeliveryMode: amqp.Persistent, MessageId: id, Body: []byte(id),
-		Headers: amqp.Table{"traceparent": parent},
-	})
-	if err != nil {
-		return err
-	}
-	ok, err := confirmation.WaitContext(ctx)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("publish not confirmed")
-	}
-	// RabbitMQ sends basic.return before confirming an unroutable mandatory
-	// publish. Only one message is in flight on this channel.
-	select {
-	case <-returns:
-		return errors.New("publish returned or channel closed")
-	default:
-	}
-	_, err = db.Exec(ctx, `update like_outbox set published_at = now() where event_id = $1::text::uuid`, id)
 	return err
 }
 
+type event struct {
+	ID          pgtype.UUID
+	Traceparent string
+}
+
+func relayBatch(ctx context.Context, db *pgxpool.Pool, ch *amqp.Channel, returns <-chan amqp.Return, name string, limit int) (int, error) {
+	rows, err := db.Query(ctx, `
+		update like_outbox o
+		set attempts = attempts + 1, next_attempt_at = now() + interval '15 seconds'
+		where o.event_id in (
+			select event_id from like_outbox
+			where published_at is null and processed_at is null and next_attempt_at <= now()
+			order by next_attempt_at, event_id
+			limit $1
+			for update skip locked
+		)
+		returning o.event_id, o.traceparent`, limit)
+	if err != nil {
+		return 0, err
+	}
+	events, err := pgx.CollectRows(rows, pgx.RowToStructByPos[event])
+	if err != nil || len(events) == 0 {
+		return 0, err
+	}
+
+	ids, publishErr := publishBatch(ctx, events, returns, func(ctx context.Context, msg amqp.Publishing) (confirmation, error) {
+		return ch.PublishWithDeferredConfirmWithContext(ctx, "", name, true, false, msg)
+	})
+	if len(ids) > 0 {
+		// Give confirmed messages a bounded write even during shutdown.
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, err := db.Exec(writeCtx, `update like_outbox set published_at = now() where event_id = any($1::uuid[])`, ids)
+		if err != nil {
+			return 0, errors.Join(publishErr, err)
+		}
+	}
+	return len(ids), publishErr
+}
+
+type confirmation interface {
+	WaitContext(context.Context) (bool, error)
+	Acked() bool
+}
+
+func publishBatch(ctx context.Context, events []event, returns <-chan amqp.Return,
+	publish func(context.Context, amqp.Publishing) (confirmation, error),
+) ([]pgtype.UUID, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	type pending struct {
+		id      pgtype.UUID
+		confirm confirmation
+	}
+	sent := make([]pending, 0, len(events))
+	var batchErr error
+	for _, e := range events {
+		id := e.ID.String()
+		c, err := publish(ctx, amqp.Publishing{
+			DeliveryMode: amqp.Persistent, MessageId: id, Body: []byte(id),
+			Headers: amqp.Table{"traceparent": e.Traceparent},
+		})
+		if err != nil {
+			batchErr = err
+			break
+		}
+		sent = append(sent, pending{e.ID, c})
+	}
+
+	ids := make([]pgtype.UUID, 0, len(sent))
+	for _, p := range sent {
+		ack, err := p.confirm.WaitContext(ctx)
+		if err != nil {
+			batchErr = err
+			// A later confirmation may already be ready when the deadline fires.
+			ack = p.confirm.Acked()
+		}
+		if ack {
+			ids = append(ids, p.id)
+		}
+	}
+
+	// RabbitMQ sends basic.return before confirming a mandatory publish.
+	returned := make(map[string]bool)
+drain:
+	for {
+		select {
+		case ret, ok := <-returns:
+			if !ok {
+				batchErr = amqp.ErrClosed
+				break drain
+			}
+			returned[ret.MessageId] = true
+		default:
+			break drain
+		}
+	}
+	if len(returned) > 0 {
+		ids = slices.DeleteFunc(ids, func(id pgtype.UUID) bool { return returned[id.String()] })
+	}
+	if batchErr == nil && len(ids) != len(events) {
+		batchErr = errors.New("batch contains unconfirmed or unroutable messages")
+	}
+	return ids, batchErr
+}
+
+// PruneProcessed deletes at most limit completed events older than retention.
+func PruneProcessed(ctx context.Context, db *pgxpool.Pool, retention time.Duration, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	tag, err := db.Exec(ctx, `
+		delete from like_outbox where event_id in (
+			select event_id from like_outbox
+			where processed_at < now() - ($1 * interval '1 second')
+			order by processed_at, event_id
+			limit $2
+			for update skip locked
+		)`, retention.Seconds(), limit)
+	return tag.RowsAffected(), err
+}
+
 func consume(ctx context.Context, h *notify.Handler, ch *amqp.Channel, name string) error {
-	if err := ch.Qos(1, 0, false); err != nil {
+	if err := ch.Qos(16, 0, false); err != nil {
 		return err
 	}
 	deliveries, err := ch.Consume(name, "", false, false, false, false, nil)

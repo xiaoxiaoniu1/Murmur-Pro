@@ -3,11 +3,15 @@ package metrics
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -136,4 +140,78 @@ func TestQueueIsReadWhenAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(3, 2)
+}
+
+func checkOutbox(t *testing.T, q *Queue, n int) {
+	t.Helper()
+	want := strings.NewReader(fmt.Sprintf(`
+		# HELP pulsefeed_outbox_pending Outbox events not yet processed.
+		# TYPE pulsefeed_outbox_pending gauge
+		pulsefeed_outbox_pending %d
+	`, n))
+	if err := testutil.CollectAndCompare(q, want, "pulsefeed_outbox_pending"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestQueueSingleflight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := NewQueue(nil)
+		var reads atomic.Int32
+		release := make(chan struct{})
+		q.read = func() (queueSnapshot, error) {
+			n := reads.Add(1)
+			<-release
+			return queueSnapshot{outbox: float64(n)}, nil
+		}
+		const scrapes = 16
+		ch := make(chan prometheus.Metric, scrapes*6)
+		for range scrapes {
+			go q.Collect(ch)
+		}
+		synctest.Wait() // all scrapes are waiting on the same read
+		close(release)
+		synctest.Wait()
+		if reads.Load() != 1 || len(ch) != scrapes*6 {
+			t.Fatalf("%d reads and %d metrics for %d scrapes", reads.Load(), len(ch), scrapes)
+		}
+		checkOutbox(t, q, 2) // default TTL does not cache sequential scrapes
+	})
+}
+
+func TestQueueCacheTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := NewQueue(nil)
+		q.CacheTTL = 2 * time.Second
+		reads := 0
+		q.read = func() (queueSnapshot, error) {
+			reads++
+			if reads == 2 {
+				return queueSnapshot{}, errors.New("read failed")
+			}
+			return queueSnapshot{outbox: float64(reads)}, nil
+		}
+		checkOutbox(t, q, 1)
+		time.Sleep(time.Second)
+		checkOutbox(t, q, 1)
+		time.Sleep(time.Second)
+		if n := testutil.CollectAndCount(q); n != 0 {
+			t.Fatalf("failed refresh exposed %d metrics", n)
+		}
+		checkOutbox(t, q, 3)
+		checkOutbox(t, q, 3)
+	})
+}
+
+func TestQueuePendingOutbox(t *testing.T) {
+	db := testdb.New(t)
+	_, err := db.Exec(t.Context(), `
+		insert into users (handle, token_hash) values ('ann', 'a'), ('bob', 'b');
+		insert into posts (user_id, body) values (1, 'hello');
+		insert into like_outbox (actor_id, post_id, published_at, processed_at) values
+			(2, 1, null, null), (2, 1, now(), null), (2, 1, now(), now())`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOutbox(t, NewQueue(db), 2)
 }

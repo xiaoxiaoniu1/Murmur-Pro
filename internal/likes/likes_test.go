@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -248,6 +249,98 @@ func TestLikeCrowd(t *testing.T) {
 	}
 	if n := a.count(`select count(*) from like_deltas`); n != 0 {
 		t.Fatalf("%d deltas are left, want none", n)
+	}
+}
+
+func TestFoldDrainsBatches(t *testing.T) {
+	db := testdb.New(t)
+	ctx := t.Context()
+	// The first 2048 deltas cancel out. The next two batches both change post 1.
+	_, err := db.Exec(ctx, `
+		insert into users (handle, token_hash) values ('ann', 'a');
+		insert into posts (user_id, body) values (1, 'hello');
+		insert into like_deltas (post_id, delta)
+		select 1, case when i <= 2048 and i % 2 = 0 then -1 else 1 end
+		from generate_series(1, 4097) i order by i`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := likes.Fold(ctx, db); err != nil || n != 2 {
+		t.Fatalf("want two updates, got %d: %v", n, err)
+	}
+	var count, left int
+	err = db.QueryRow(ctx, `select likes_count, (select count(*) from like_deltas) from posts where id = 1`).
+		Scan(&count, &left)
+	if err != nil || count != 2049 || left != 0 {
+		t.Fatalf("likes_count = %d, deltas left = %d: %v", count, left, err)
+	}
+}
+
+func TestConcurrentFoldAcrossPosts(t *testing.T) {
+	a := newAppMode(t, true)
+	ann := a.signUp("ann")
+	for range 4 {
+		a.must(http.StatusCreated, "POST", "/posts", ann, `{"body":"hello"}`, nil)
+	}
+	var fans []string
+	for i := range 8 {
+		fans = append(fans, a.signUp(fmt.Sprintf("fan%d", i)))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	// Start with four full batches touching the same posts, net zero overall.
+	_, err := a.db.Exec(ctx, `
+		insert into like_deltas (post_id, delta)
+		select 1 + i % 4, case when i < 4096 then 1 else -1 end
+		from generate_series(0, 8191) i order by i`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	var done atomic.Bool
+	var writers, folders sync.WaitGroup
+	for range 3 {
+		folders.Go(func() {
+			<-start
+			for !done.Load() {
+				if _, err := likes.Fold(ctx, a.db); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	for i, fan := range fans {
+		writers.Go(func() {
+			<-start
+			for j := range 4 {
+				post := 1 + (i+j)%4
+				path := fmt.Sprintf("/posts/%d/like", post)
+				if got := a.do("POST", path, fan, "", nil); got != http.StatusNoContent {
+					t.Errorf("like %s: %d", path, got)
+				}
+				if i%4 < post {
+					if got := a.do("DELETE", path, fan, "", nil); got != http.StatusNoContent {
+						t.Errorf("unlike %s: %d", path, got)
+					}
+				}
+			}
+		})
+	}
+	close(start)
+	writers.Wait()
+	done.Store(true)
+	folders.Wait()
+	if _, err := likes.Fold(ctx, a.db); err != nil {
+		t.Fatal(err)
+	}
+	if n := a.count(`select count(*) from like_deltas`); n != 0 {
+		t.Fatalf("%d deltas left", n)
+	}
+	if n := a.count(`select count(*) from posts p
+		where p.likes_count <> (select count(*) from likes where post_id = p.id)`); n != 0 {
+		t.Fatalf("%d post counts disagree with likes", n)
 	}
 }
 

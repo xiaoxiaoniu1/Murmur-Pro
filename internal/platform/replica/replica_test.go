@@ -3,10 +3,57 @@ package replica
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
+
+func TestWithoutRedis(t *testing.T) {
+	primary, spare := &pgxpool.Pool{}, &pgxpool.Pool{}
+	r := New(primary, nil, nil)
+	r.Wrote(t.Context(), 7)
+	if r.For(t.Context(), 7) != primary {
+		t.Fatal("read without replica left the primary")
+	}
+	r = New(primary, spare, nil)
+	r.usable.Store(true)
+	if r.For(t.Context(), 7) != primary || r.For(t.Context(), 0) != spare {
+		t.Fatal("only anonymous reads can use the replica without Redis")
+	}
+}
+
+type markHook func(context.Context, redis.Cmder) error
+
+func (h markHook) DialHook(next redis.DialHook) redis.DialHook     { return next }
+func (h markHook) ProcessHook(redis.ProcessHook) redis.ProcessHook { return redis.ProcessHook(h) }
+func (h markHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func TestMarkTimeout(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{})
+	defer rdb.Close()
+	var calls []string
+	rdb.AddHook(markHook(func(ctx context.Context, cmd redis.Cmder) error {
+		calls = append(calls, cmd.Name())
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 250*time.Millisecond {
+			t.Errorf("%s missing short deadline", cmd.Name())
+		}
+		return context.DeadlineExceeded
+	}))
+	primary, spare := &pgxpool.Pool{}, &pgxpool.Pool{}
+	r := New(primary, spare, rdb)
+	r.usable.Store(true)
+	r.Wrote(t.Context(), 7)
+	if r.For(t.Context(), 7) != primary {
+		t.Fatal("Redis timeout did not send read to primary")
+	}
+	if len(calls) != 2 || calls[0] != "set" || calls[1] != "exists" {
+		t.Fatalf("unexpected Redis calls %v", calls)
+	}
+}
 
 // Two pools on the one test database stand in for the primary and the replica.
 // What matters is which of the two a read gets.

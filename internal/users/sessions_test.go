@@ -1,9 +1,12 @@
 package users
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,8 +14,92 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
+
+type sessionHook struct {
+	t      *testing.T
+	key    string
+	value  string
+	writes []redis.Cmder
+	reads  int
+}
+
+func (h *sessionHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h *sessionHook) ProcessHook(redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if d, ok := ctx.Deadline(); !ok || time.Until(d) > 250*time.Millisecond {
+			h.t.Fatal("missing cache read deadline")
+		}
+		if cmd.Name() != "get" || cmd.Args()[1] != h.key {
+			h.t.Fatalf("unexpected cache read %v", cmd.Args())
+		}
+		h.reads++
+		cmd.(*redis.StringCmd).SetVal(h.value)
+		return nil
+	}
+}
+
+func (h *sessionHook) ProcessPipelineHook(redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		if d, ok := ctx.Deadline(); !ok || time.Until(d) > 250*time.Millisecond {
+			h.t.Fatal("missing cache write deadline")
+		}
+		h.writes = cmds
+		return nil
+	}
+}
+
+func TestCachedSession(t *testing.T) {
+	h := New(nil, nil) // any accidental SQL lookup fails this test
+	h.Remember = time.Minute
+	hash := sha256.Sum256([]byte("secret"))
+	until := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	key := fmt.Sprintf("pulsefeed:session:%x", hash)
+	value := fmt.Sprintf("42:%d", until.UnixMilli())
+	hook := &sessionHook{t: t, key: key, value: value}
+	rdb := redis.NewClient(&redis.Options{})
+	defer rdb.Close()
+	rdb.AddHook(hook)
+	h.SetSessionCache(rdb)
+	h.cacheSession(t.Context(), hash[:], 42, until)
+	cmds := hook.writes
+	if len(cmds) != 4 || cmds[0].Name() != "multi" || cmds[3].Name() != "exec" ||
+		cmds[1].Name() != "set" || cmds[1].Args()[1] != key || cmds[1].Args()[2] != value ||
+		cmds[2].Name() != "pexpireat" || cmds[2].Args()[1] != key || cmds[2].Args()[2] != until.UnixMilli() {
+		t.Fatalf("unexpected cache transaction %v", cmds)
+	}
+	req := httptest.NewRequest("GET", "/feed", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	h.Auth(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		got, ok := ctx.Deadline()
+		if ID(ctx) != 42 || !ok || !got.Equal(until) || !bytes.Equal(ctx.Value(sessionKey{}).([]byte), hash[:]) {
+			t.Fatal("cached session lost identity, deadline or token hash")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})(rec, req)
+	if rec.Code != 204 || hook.reads != 1 || len(h.known) != 0 {
+		t.Fatal("password session was not served exclusively from Redis")
+	}
+	h.remember(sha256.Sum256([]byte("legacy")), 7)
+	req.Header.Set("Authorization", "Bearer legacy")
+	h.Auth(func(w http.ResponseWriter, r *http.Request) {
+		if ID(r.Context()) != 7 || r.Context().Value(sessionKey{}) != nil || hook.reads != 1 {
+			t.Fatal("legacy hit did not bypass Redis")
+		}
+	})(httptest.NewRecorder(), req)
+	h.now = func() time.Time { return until }
+	for _, bad := range []string{value, "", "42", "42:bad", "1:2:3", "0:9999999999999", "-1:9999999999999"} {
+		hook.value = bad
+		if _, ok := h.cachedSession(t.Context(), hash[:]); ok {
+			t.Errorf("accepted expired or malformed session %q", bad)
+		}
+	}
+}
 
 func TestPasswordBounds(t *testing.T) {
 	for _, n := range []int{14, 15, 128, 129} {
@@ -119,5 +206,84 @@ func TestPasswordSessions(t *testing.T) {
 	call(a.Auth(a.Logout), key, "", 204)
 	if got := call(b.Auth(me), key, "", 200); strings.Contains(got, "session") {
 		t.Fatal("legacy key was treated as an expiring session")
+	}
+}
+
+func TestSharedSessions(t *testing.T) {
+	ctx := t.Context()
+	db, rdb := testdb.New(t), testdb.Redis(t)
+	a, b := New(db, nil), New(db, nil)
+	a.SetSessionCache(rdb)
+	b.SetSessionCache(rdb)
+	const account = `{"handle":"alice","password":"correct horse battery staple"}`
+	call := func(fn http.HandlerFunc, token string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/", strings.NewReader(account))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		fn(rec, req)
+		if rec.Code != want {
+			t.Fatalf("got %d, want %d", rec.Code, want)
+		}
+		var out struct{ Token string }
+		if token == "" && (json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Token == "") {
+			t.Fatal("missing token")
+		}
+		return out.Token
+	}
+	check := func(token string) string {
+		t.Helper()
+		hash := sha256.Sum256([]byte(token))
+		key := sessionCacheKey(hash[:])
+		var expires time.Time
+		if err := db.QueryRow(ctx, `select expires_at from sessions where token_hash = $1`, hash[:]).Scan(&expires); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := rdb.PExpireTime(ctx, key).Result(); err != nil || got.Milliseconds() != expires.UnixMilli() {
+			t.Fatalf("cache expiry %v, want %v: %v", got, expires, err)
+		}
+		return key
+	}
+	one := call(a.Create, "", 201)
+	two := call(b.Login, "", 200)
+	key := check(one)
+	check(two)
+	if err := rdb.Del(ctx, key).Err(); err != nil {
+		t.Fatal(err)
+	}
+	me := NewProfiles(db, nil).Me
+	call(b.Auth(me), one, 200)
+	check(one) // refilled on a miss
+
+	// Drop Redis after authentication so DEL fails after the SQL delete.
+	closed := redis.NewClient(rdb.Options())
+	closed.Close()
+	broken := New(db, nil)
+	broken.SetSessionCache(closed)
+	call(broken.Auth(me), two, 200) // Redis failure falls back to Postgres
+	call(a.Auth(broken.Logout), one, 500)
+	call(New(db, nil).Auth(me), one, 401)
+	call(a.Auth(a.Logout), one, 204) // retry the failed invalidation
+	call(b.Auth(me), one, 401)
+	call(b.Auth(me), two, 200)
+}
+
+func TestPruneExpiredSessions(t *testing.T) {
+	db := testdb.New(t)
+	_, err := db.Exec(t.Context(), `
+		insert into users (handle, password_hash) values ('alice', repeat('a', 48)::bytea);
+		insert into sessions (token_hash, user_id, expires_at) values
+			('a', 1, now()), ('b', 1, now()), ('c', 1, now()), ('d', 1, now() + interval '1 hour')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int64{2, 1, 0} {
+		if n, err := PruneExpiredSessions(t.Context(), db, 2); err != nil || n != want {
+			t.Fatalf("pruned %d, want %d: %v", n, want, err)
+		}
+	}
+	var remaining int
+	if err := db.QueryRow(t.Context(), `select count(*) from sessions where token_hash = 'd'`).Scan(&remaining); err != nil || remaining != 1 {
+		t.Fatalf("valid sessions left %d: %v", remaining, err)
 	}
 }

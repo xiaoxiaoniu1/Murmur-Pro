@@ -77,7 +77,9 @@ func run(private string) error {
 	hl := health.New(pool.Ping)
 	reg := metrics.New()
 	metrics.Pool(reg, pool)
-	reg.MustRegister(metrics.NewQueue(pool))
+	q := metrics.NewQueue(pool)
+	q.CacheTTL = 2 * time.Second
+	reg.MustRegister(q)
 
 	rdb, err := redisx.Connect(ctx, os.Getenv("REDIS_URL"))
 	if err != nil {
@@ -137,7 +139,8 @@ func run(private string) error {
 
 	mux := newRouter()
 	u := users.New(pool, timelines)
-	u.Remember = time.Minute // Legacy keys only. Password sessions always use the primary.
+	u.SetSessionCache(rdb)
+	u.Remember = time.Minute // Legacy keys only.
 	// Signed in: first who it is, then if they have a token left.
 	authed := func(next http.HandlerFunc) http.HandlerFunc {
 		return u.Auth(ratelimit.Limit(perUser, byUser, next))

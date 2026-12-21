@@ -12,10 +12,10 @@ import (
 )
 
 // State is either a complete revision, or revision:nonce while a builder owns it.
-// Both keys live on the same standalone Redis server.
+// Tag the state with the full timeline key so Lua and DEL share a Redis Cluster slot.
 func keys(user int64) []string {
 	k := key(user)
-	return []string{k, k + ":state"}
+	return []string{k, "{" + k + "}:state"}
 }
 
 var readPage = redis.NewScript(`

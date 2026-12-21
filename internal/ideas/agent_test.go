@@ -50,6 +50,23 @@ func scripted(t *testing.T, replies []message, inspect func(int, []byte)) *Handl
 	return h
 }
 
+func TestEscapeLike(t *testing.T) {
+	for _, tc := range []struct{ query, want string }{
+		{"", ""},
+		{"Ruby's Go", "Ruby's Go"},
+		{`%`, `\%`},
+		{`_`, `\_`},
+		{`\`, `\\`},
+		{`\%_\`, `\\\%\_\\`},
+		{`%%__\\`, `\%\%\_\_\\\\`},
+		{`中文_进度100%\目录📂`, `中文\_进度100\%\\目录📂`},
+	} {
+		if got := escapeLike(tc.query); got != tc.want {
+			t.Errorf("escapeLike(%q) = %q, want %q", tc.query, got, tc.want)
+		}
+	}
+}
+
 func TestAgent(t *testing.T) {
 	a := tool("a", toolName, `{"query":"Redis"}`)
 	b := tool("b", toolName, `{"query":"Go"}`)
@@ -177,4 +194,22 @@ func TestAgentPublicSources(t *testing.T) {
 	if err := db.QueryRow(t.Context(), `select (select count(*) from posts), (select count(*) from drafts)`).Scan(&posts, &drafts); err != nil || posts != 4 || drafts != 1 {
 		t.Fatalf("posts=%d drafts=%d err=%v", posts, drafts, err)
 	}
+
+	// The followed writer's first match falls just outside their newest 50.
+	_, err = db.Exec(t.Context(), `
+		insert into posts (user_id, body) select 2, 'unrelated' from generate_series(1, 48);
+		insert into posts (user_id, body) values (2, 'Go %_ 中文\路径');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Auth(func(w http.ResponseWriter, r *http.Request) {
+		hits, err := h.search(r.Context(), "go %_")
+		if err != nil || len(hits) != 2 || hits[0].ID != 53 || hits[1].ID != 1 {
+			t.Fatalf("per-author limit: hits=%v err=%v", hits, err)
+		}
+		hits, err = h.search(r.Context(), `中文\路径`)
+		if err != nil || len(hits) != 1 || hits[0].ID != 53 {
+			t.Fatalf("literal backslash: hits=%v err=%v", hits, err)
+		}
+	})(httptest.NewRecorder(), req)
 }

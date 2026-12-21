@@ -1,4 +1,4 @@
-package feed_test
+package feed
 
 import (
 	"context"
@@ -8,11 +8,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
-	"github.com/xiaoxiaoniu1/PulseFeed/internal/feed"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/jobs"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/likes"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/notify"
@@ -22,6 +23,66 @@ import (
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/timeline"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
+
+func TestPostCacheLRU(t *testing.T) {
+	c := New(nil, nil).cache
+	if _, ok := c.get(1); ok {
+		t.Fatal("unexpected hit in empty cache")
+	}
+	// Fill one shard and leave an entry in its neighbor.
+	c.put(cachedPost{ID: 2})
+	for i := range postsPerShard {
+		c.put(cachedPost{ID: 1 + int64(i)*postCacheShards})
+	}
+	// Refreshing an existing entry must not consume another slot.
+	c.put(cachedPost{ID: 1 + (postsPerShard-1)*postCacheShards})
+	if _, ok := c.get(1); !ok {
+		t.Fatal("evicted before reaching capacity")
+	}
+	newest := cachedPost{
+		ID: 1 + postsPerShard*postCacheShards, Handle: "alice", Body: "hello", CreatedAt: time.Unix(42, 0),
+	}
+	c.put(newest)
+	if _, ok := c.get(1 + postCacheShards); ok {
+		t.Fatal("least recently used post was not evicted")
+	}
+	for _, id := range []int64{1, 2} {
+		if _, ok := c.get(id); !ok {
+			t.Fatalf("unexpected eviction of post %d", id)
+		}
+	}
+	if got, ok := c.get(newest.ID); !ok || got != newest {
+		t.Fatalf("got %+v, want %+v", got, newest)
+	}
+	if _, ok := New(nil, nil).cache.get(newest.ID); ok {
+		t.Fatal("post leaked to another handler")
+	}
+}
+
+func TestPostCacheConcurrent(t *testing.T) {
+	var c postCache
+	var wg sync.WaitGroup
+	for worker := range 16 {
+		wg.Go(func() {
+			for i := range 1000 {
+				p := cachedPost{ID: int64((i+worker)%64 + 1), Body: "immutable"}
+				c.put(p)
+				if got, ok := c.get(p.ID); !ok || got != p {
+					t.Errorf("got %+v, want %+v", got, p)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestPostCacheEmptyPage(t *testing.T) {
+	posts, err := New(nil, nil).hydrate(t.Context(), 1, nil)
+	if err != nil || posts == nil || len(posts) != 0 {
+		t.Fatalf("want an empty array without a database, got %#v, %v", posts, err)
+	}
+}
 
 // client talks to a real server on a real database, for one test.
 type client struct {
@@ -37,7 +98,7 @@ func newClient(t *testing.T) *client {
 	db, rdb := testdb.New(t), testdb.Redis(t)
 	tl := timeline.New(db, rdb, 2)
 	reads := replica.New(db, nil, rdb) // no replica: every read goes to db
-	u, p, f := users.New(db, tl), posts.New(db, reads), feed.New(db, tl)
+	u, p, f := users.New(db, tl), posts.New(db, reads), New(db, tl)
 	w := jobs.NewWorker(db)
 	w.Handle(timeline.FanOut, tl.RunFanOut)
 	n := notify.New(db, rdb)
@@ -119,7 +180,7 @@ func TestFeedPaging(t *testing.T) {
 	var got []int64
 	path := "/feed?limit=2"
 	for {
-		var page feed.Page
+		var page Page
 		c.call("GET", path, carol, "", http.StatusOK, &page)
 		for _, p := range page.Posts {
 			got = append(got, p.ID)
@@ -151,7 +212,7 @@ func TestTimeline(t *testing.T) {
 		t.Fatal("a post started a timeline for a reader who has none")
 	}
 	// His first read builds it, with both posts.
-	var page feed.Page
+	var page Page
 	c.call("GET", "/feed", bob, "", http.StatusOK, &page)
 	if len(page.Posts) != 2 {
 		t.Fatalf("first read: %d posts, want 2", len(page.Posts))
@@ -192,7 +253,7 @@ func TestBigAccount(t *testing.T) {
 		t.Fatalf("bob's timeline = %v, want %v", got, want)
 	}
 	// And still, alice's newest post is on top of bob's feed.
-	var page feed.Page
+	var page Page
 	c.call("GET", "/feed?limit=1", bob, "", http.StatusOK, &page)
 	if len(page.Posts) != 1 || page.Posts[0].ID != 4 {
 		t.Fatalf("page = %+v, want post 4, pulled from a big account", page.Posts)
@@ -238,6 +299,8 @@ func TestLiked(t *testing.T) {
 		c.call("POST", "/posts", alice, fmt.Sprintf(`{"body": "hello %d"}`, i+1),
 			http.StatusCreated, nil)
 	}
+	// Warm the content cache before the caller's like and the count change.
+	c.call("GET", "/feed", bob, "", http.StatusOK, nil)
 	c.call("POST", "/posts/2/like", bob, "", http.StatusNoContent, nil)
 	if _, err := likes.Fold(context.Background(), c.db); err != nil {
 		t.Fatal(err)

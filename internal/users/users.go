@@ -17,22 +17,28 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/httpx"
 	"github.com/xiaoxiaoniu1/PulseFeed/internal/timeline"
 )
 
 var validHandle = regexp.MustCompile(`^[a-z0-9_]{3,20}$`)
 
+const maxKnown = 8192
+
 type Handler struct {
-	db *pgxpool.Pool
-	tl *timeline.Store
+	db  *pgxpool.Pool
+	tl  *timeline.Store
+	rdb *redis.Client
 
 	hashSlots chan struct{}
 
-	// Only legacy keys can be cached. Password sessions always ask Postgres.
+	// Only legacy keys are remembered locally.
 	Remember time.Duration
 	now      func() time.Time
-	known    sync.Map // token hash -> session
+	mu       sync.Mutex
+	known    map[[sha256.Size]byte]session
+	order    [][sha256.Size]byte
 }
 
 // A session is what we remember about a token.
@@ -42,7 +48,40 @@ type session struct {
 }
 
 func New(db *pgxpool.Pool, tl *timeline.Store) *Handler {
-	return &Handler{db: db, tl: tl, now: time.Now, hashSlots: make(chan struct{}, 4)}
+	return &Handler{
+		db: db, tl: tl, now: time.Now, hashSlots: make(chan struct{}, 4),
+		known: make(map[[sha256.Size]byte]session),
+	}
+}
+
+func (h *Handler) legacy(hash [sha256.Size]byte) (int64, bool) {
+	if h.Remember <= 0 {
+		return 0, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.known[hash]
+	return s.user, ok && h.now().Before(s.until)
+}
+
+func (h *Handler) remember(hash [sha256.Size]byte, user int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now()
+	// Keys have the same lifetime, so the oldest are the first to expire.
+	for len(h.order) > 0 && !now.Before(h.known[h.order[0]].until) {
+		delete(h.known, h.order[0])
+		h.order = h.order[1:]
+	}
+	if _, ok := h.known[hash]; ok {
+		return // another request filled this key
+	}
+	if len(h.order) == maxKnown {
+		delete(h.known, h.order[0])
+		h.order = h.order[1:]
+	}
+	h.order = append(h.order, hash)
+	h.known[hash] = session{user: user, until: now.Add(h.Remember)}
 }
 
 func newToken() (string, []byte) {
@@ -65,6 +104,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	token, hash := newToken()
 	var id int64
+	var expires time.Time
 	var err error
 	if in.Password == nil {
 		err = h.db.QueryRow(r.Context(),
@@ -88,8 +128,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 			with account as (
 				insert into users (handle, password_hash) values ($1, $2) returning id
 			)
-			insert into sessions (user_id, token_hash) select id, $3 from account returning user_id`,
-			in.Handle, append(salt, digest...), hash).Scan(&id)
+			insert into sessions (user_id, token_hash) select id, $3 from account returning user_id, expires_at`,
+			in.Handle, append(salt, digest...), hash).Scan(&id, &expires)
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
@@ -102,6 +142,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"id": id, "handle": in.Handle, "token": token}
 	if in.Password != nil {
+		h.cacheSession(r.Context(), hash, id, expires)
 		out["session"] = true
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -121,18 +162,12 @@ func (h *Handler) Auth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		hash := sha256.Sum256([]byte(token))
-		if s, ok := h.known.Load(hash); ok && h.now().Before(s.(session).until) {
-			next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, s.(session).user)))
+		if id, ok := h.legacy(hash); ok {
+			next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
 			return
 		}
 
-		var id int64
-		var expires *time.Time
-		err := h.db.QueryRow(r.Context(), `
-			select id, null::timestamptz from users where token_hash = $1
-			union all
-			select user_id, expires_at from sessions where token_hash = $1 and expires_at > now()`,
-			hash[:]).Scan(&id, &expires)
+		id, expires, err := h.lookupSession(r.Context(), hash[:])
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.Error(w, http.StatusUnauthorized, "invalid token")
 			return
@@ -148,7 +183,7 @@ func (h *Handler) Auth(next http.HandlerFunc) http.HandlerFunc {
 			defer cancel()
 			ctx = context.WithValue(ctx, sessionKey{}, hash[:])
 		} else if h.Remember > 0 {
-			h.known.Store(hash, session{user: id, until: h.now().Add(h.Remember)})
+			h.remember(hash, id)
 		}
 		next(w, r.WithContext(ctx))
 	}

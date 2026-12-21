@@ -16,6 +16,8 @@ import (
 // Fresh is how long a user's reads go to the primary after they wrote.
 const Fresh = 10 * time.Second
 
+const markTimeout = 250 * time.Millisecond
+
 // Reads decides where a read goes: to the replica, or to the primary.
 type Reads struct {
 	primary *pgxpool.Pool
@@ -36,7 +38,12 @@ func key(user int64) string {
 // Wrote marks a user who is about to write. It comes before the write,
 // so a read that follows the answer finds the mark.
 func (r *Reads) Wrote(ctx context.Context, user int64) {
+	if r.rdb == nil {
+		return
+	}
 	// If Redis is away, For can't ask either, and it sends the reads to the primary.
+	ctx, cancel := context.WithTimeout(ctx, markTimeout)
+	defer cancel()
 	r.rdb.Set(ctx, key(user), 1, Fresh)
 }
 
@@ -47,6 +54,11 @@ func (r *Reads) For(ctx context.Context, user int64) *pgxpool.Pool {
 	}
 	if user != 0 {
 		// Did they write a moment ago? If Redis can't say, we take it as a yes.
+		if r.rdb == nil {
+			return r.primary
+		}
+		ctx, cancel := context.WithTimeout(ctx, markTimeout)
+		defer cancel()
 		if n, err := r.rdb.Exists(ctx, key(user)).Result(); err != nil || n > 0 {
 			return r.primary
 		}
