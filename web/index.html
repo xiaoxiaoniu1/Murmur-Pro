@@ -4,13 +4,14 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Murmur</title>
+    <title>PulseFeed</title>
     <script>
       // Before anything paints: the theme chosen here, or the system's.
+      const theme = localStorage.getItem('pulsefeed.theme')
       document.documentElement.classList.toggle(
         'dark',
-        localStorage.theme === 'dark' ||
-          (!('theme' in localStorage) &&
+        theme === 'dark' ||
+          (theme === null &&
             matchMedia('(prefers-color-scheme: dark)').matches),
       )
     </script>

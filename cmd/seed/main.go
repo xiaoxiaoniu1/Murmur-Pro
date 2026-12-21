@@ -13,8 +13,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/platform/postgres"
 	"github.com/jackc/pgx/v5"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/postgres"
 )
 
 func main() {

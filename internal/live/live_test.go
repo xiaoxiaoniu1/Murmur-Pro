@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/fiston-user/murmur/internal/platform/testdb"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
 
 func like(id int64) Event {

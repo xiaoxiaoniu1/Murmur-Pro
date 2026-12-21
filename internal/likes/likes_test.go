@@ -12,15 +12,15 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/fiston-user/murmur/internal/jobs"
-	"github.com/fiston-user/murmur/internal/likes"
-	"github.com/fiston-user/murmur/internal/notify"
-	"github.com/fiston-user/murmur/internal/platform/replica"
-	"github.com/fiston-user/murmur/internal/platform/testdb"
-	"github.com/fiston-user/murmur/internal/posts"
-	"github.com/fiston-user/murmur/internal/timeline"
-	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/jobs"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/likes"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/notify"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/replica"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/posts"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/timeline"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
 // app is a real server on the test database, and a worker for the jobs it queues.

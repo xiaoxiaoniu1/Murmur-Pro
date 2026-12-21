@@ -1,4 +1,4 @@
-// Package metrics is the one place in Murmur that knows about Prometheus.
+// Package metrics is the one place in PulseFeed that knows about Prometheus.
 package metrics
 
 import (

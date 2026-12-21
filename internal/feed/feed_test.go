@@ -10,17 +10,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fiston-user/murmur/internal/feed"
-	"github.com/fiston-user/murmur/internal/jobs"
-	"github.com/fiston-user/murmur/internal/likes"
-	"github.com/fiston-user/murmur/internal/notify"
-	"github.com/fiston-user/murmur/internal/platform/replica"
-	"github.com/fiston-user/murmur/internal/platform/testdb"
-	"github.com/fiston-user/murmur/internal/posts"
-	"github.com/fiston-user/murmur/internal/timeline"
-	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/feed"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/jobs"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/likes"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/notify"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/replica"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/posts"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/timeline"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
 // client talks to a real server on a real database, for one test.
@@ -146,7 +146,7 @@ func TestTimeline(t *testing.T) {
 	post(alice)
 
 	// Bob has never read his feed, so those two posts must not start a timeline for him.
-	if n := c.rdb.Exists(ctx, "timeline:2").Val(); n != 0 {
+	if n := c.rdb.Exists(ctx, "pulsefeed:timeline:2").Val(); n != 0 {
 		t.Fatal("a post started a timeline for a reader who has none")
 	}
 	// His first read builds it, with both posts.
@@ -157,13 +157,13 @@ func TestTimeline(t *testing.T) {
 	}
 	// From now on, a new post reaches it. The zero is the marker.
 	post(alice)
-	got := c.rdb.ZRange(ctx, "timeline:2", 0, -1).Val()
+	got := c.rdb.ZRange(ctx, "pulsefeed:timeline:2", 0, -1).Val()
 	if want := []string{"0", "1", "2", "3"}; !slices.Equal(got, want) {
 		t.Fatalf("cached timeline = %v, want %v", got, want)
 	}
 	// Reads come from Redis. To prove it, we plant one of bob's own posts.
 	post(bob)
-	c.rdb.ZAdd(ctx, "timeline:2", redis.Z{Score: 4, Member: 4})
+	c.rdb.ZAdd(ctx, "pulsefeed:timeline:2", redis.Z{Score: 4, Member: 4})
 	c.call("GET", "/feed?limit=1", bob, "", http.StatusOK, &page)
 	if len(page.Posts) != 1 || page.Posts[0].ID != 4 {
 		t.Fatalf("page = %+v, want post 4: the read didn't come from Redis", page.Posts)
@@ -186,7 +186,7 @@ func TestBigAccount(t *testing.T) {
 	}
 
 	// Dave is small, so his posts were pushed. Alice is big, so hers were not.
-	got := c.rdb.ZRange(ctx, "timeline:2", 0, -1).Val()
+	got := c.rdb.ZRange(ctx, "pulsefeed:timeline:2", 0, -1).Val()
 	if want := []string{"0", "1", "3"}; !slices.Equal(got, want) {
 		t.Fatalf("bob's timeline = %v, want %v", got, want)
 	}
@@ -211,7 +211,7 @@ func TestFanOutTwice(t *testing.T) {
 	if err := c.tl.RunFanOut(ctx, []byte(`{"author": 1, "post": 1}`)); err != nil {
 		t.Fatal(err)
 	}
-	got := c.rdb.ZRange(ctx, "timeline:2", 0, -1).Val()
+	got := c.rdb.ZRange(ctx, "pulsefeed:timeline:2", 0, -1).Val()
 	if want := []string{"0", "1"}; !slices.Equal(got, want) {
 		t.Fatalf("bob's timeline = %v, want %v", got, want)
 	}

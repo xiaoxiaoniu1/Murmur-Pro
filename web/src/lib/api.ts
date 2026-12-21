@@ -35,7 +35,7 @@ export type Notes = {
 
 // The key and whose it is, kept together: the app never has to ask.
 type Session = { token: string; handle: string; session?: boolean }
-export const sessionKey = 'murmur.session'
+export const sessionKey = 'pulsefeed.v1.session'
 export function getSession(): Session | null {
   return JSON.parse(localStorage.getItem(sessionKey) ?? 'null')
 }

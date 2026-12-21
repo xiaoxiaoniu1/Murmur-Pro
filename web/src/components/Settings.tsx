@@ -3,7 +3,7 @@ import { signOut } from '../lib/api'
 
 function toggleTheme() {
   const dark = document.documentElement.classList.toggle('dark')
-  localStorage.theme = dark ? 'dark' : 'light'
+  localStorage.setItem('pulsefeed.theme', dark ? 'dark' : 'light')
 }
 
 type Props = { className: string; button: string; label?: string }

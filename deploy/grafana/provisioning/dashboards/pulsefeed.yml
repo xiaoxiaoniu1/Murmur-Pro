@@ -1,7 +1,7 @@
 # And every dashboard that is a JSON file in this folder.
 apiVersion: 1
 providers:
-  - name: murmur
+  - name: pulsefeed
     type: file
     options:
       path: /var/lib/grafana/dashboards

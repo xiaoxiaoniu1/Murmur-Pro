@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/platform/httpx"
-	"github.com/fiston-user/murmur/internal/platform/replica"
-	"github.com/fiston-user/murmur/internal/timeline"
-	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/httpx"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/replica"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/timeline"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
 // Post is one post in a feed, with its author's handle.

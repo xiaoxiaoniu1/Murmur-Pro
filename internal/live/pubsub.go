@@ -9,7 +9,7 @@ import (
 )
 
 // channel is the one Redis channel that every API server listens to.
-const channel = "live"
+const channel = "pulsefeed:live"
 
 // message is what travels through Redis: an event, and the user it is for.
 type message struct {

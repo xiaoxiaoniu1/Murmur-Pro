@@ -39,15 +39,15 @@ func pairs(labels []string) prometheus.Labels {
 
 // Pool registers what pgx's connection pool knows about itself.
 func Pool(reg prometheus.Registerer, db *pgxpool.Pool) {
-	Gauge(reg, "murmur_db_pool_in_use_connections", "Connections that a query holds right now.",
+	Gauge(reg, "pulsefeed_db_pool_in_use_connections", "Connections that a query holds right now.",
 		func() int32 { return db.Stat().AcquiredConns() })
-	Gauge(reg, "murmur_db_pool_idle_connections", "Connections that are open, with nothing to do.",
+	Gauge(reg, "pulsefeed_db_pool_idle_connections", "Connections that are open, with nothing to do.",
 		func() int32 { return db.Stat().IdleConns() })
-	Gauge(reg, "murmur_db_pool_max_connections", "The most connections this pool opens.",
+	Gauge(reg, "pulsefeed_db_pool_max_connections", "The most connections this pool opens.",
 		func() int32 { return db.Stat().MaxConns() })
-	Counter(reg, "murmur_db_pool_waits_total", "Queries that found no free connection, and waited.",
+	Counter(reg, "pulsefeed_db_pool_waits_total", "Queries that found no free connection, and waited.",
 		func() int64 { return db.Stat().EmptyAcquireCount() })
-	Counter(reg, "murmur_db_pool_wait_seconds_total", "How long those queries waited, added up.",
+	Counter(reg, "pulsefeed_db_pool_wait_seconds_total", "How long those queries waited, added up.",
 		func() float64 { return db.Stat().EmptyAcquireWaitTime().Seconds() })
 }
 
@@ -56,22 +56,22 @@ func Pool(reg prometheus.Registerer, db *pgxpool.Pool) {
 func Redis(reg prometheus.Registerer, rdb *redis.Client) {
 	h := redisHook{
 		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "murmur_redis_call_seconds",
+			Name:    "pulsefeed_redis_call_seconds",
 			Help:    "How long a call to Redis took, by command. A pipeline is one call.",
 			Buckets: []float64{.0001, .00025, .0005, .001, .0025, .005, .01, .025, .05, .1, .25, 1, 5},
 		}, []string{"command"}),
 		errors: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "murmur_redis_errors_total",
+			Name: "pulsefeed_redis_errors_total",
 			Help: "Commands to Redis that failed, by command.",
 		}, []string{"command"}),
 	}
 	reg.MustRegister(h.duration, h.errors)
 	rdb.AddHook(h)
-	Gauge(reg, "murmur_redis_pool_connections", "Connections to Redis that are open.",
+	Gauge(reg, "pulsefeed_redis_pool_connections", "Connections to Redis that are open.",
 		func() uint32 { return rdb.PoolStats().TotalConns })
-	Gauge(reg, "murmur_redis_pool_idle_connections", "Connections to Redis with nothing to do.",
+	Gauge(reg, "pulsefeed_redis_pool_idle_connections", "Connections to Redis with nothing to do.",
 		func() uint32 { return rdb.PoolStats().IdleConns })
-	Counter(reg, "murmur_redis_pool_timeouts_total", "Commands that gave up waiting for a connection.",
+	Counter(reg, "pulsefeed_redis_pool_timeouts_total", "Commands that gave up waiting for a connection.",
 		func() uint32 { return rdb.PoolStats().Timeouts })
 }
 
@@ -118,16 +118,16 @@ func (h redisHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.Pro
 // in the queue, how long it ran, and the error if it failed.
 func Jobs(reg prometheus.Registerer) func(kind string, waited, ran time.Duration, err error) {
 	ended := prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "murmur_jobs_total",
+		Name: "pulsefeed_jobs_total",
 		Help: "Jobs that ended, by kind and result.",
 	}, []string{"kind", "result"})
 	wait := prometheus.NewHistogram(prometheus.HistogramOpts{
-		Name:    "murmur_job_wait_seconds",
+		Name:    "pulsefeed_job_wait_seconds",
 		Help:    "How long a job sat in the queue before a worker started it.",
 		Buckets: []float64{.01, .05, .25, 1, 5, 15, 60, 300},
 	})
 	run := prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "murmur_job_run_seconds",
+		Name:    "pulsefeed_job_run_seconds",
 		Help:    "How long a job's handler took, by kind.",
 		Buckets: []float64{.001, .0025, .005, .01, .025, .05, .1, .25, 1, 5},
 	}, []string{"kind"})

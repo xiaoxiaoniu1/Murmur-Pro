@@ -1,6 +1,6 @@
-# Local development. The API reads DATABASE_URL and REDIS_URL from the environment.
-DATABASE_URL ?= postgres://murmur:murmur@localhost:5432/murmur?sslmode=disable&connect_timeout=5
-REDIS_URL ?= redis://localhost:6379/0
+# Do not inherit database or cache URLs from another project in the shell.
+DATABASE_URL := postgres://pulsefeed:pulsefeed@localhost:15432/pulsefeed?sslmode=disable&connect_timeout=5
+REDIS_URL := redis://localhost:16379/0
 # The proxy that a server run by hand believes (make run). The containers get their settings
 # from docker-compose.yml, and they believe the Compose network.
 TRUSTED_PROXIES ?= 127.0.0.1/32
@@ -9,7 +9,7 @@ export DATABASE_URL REDIS_URL TRUSTED_PROXIES
 .PHONY: up down run test seed load explain redis worker jobs claim dead retry poison ps roll
 
 # build our image and start everything: Postgres and its replica, Redis, two API servers, the
-# worker, nginx, Prometheus (localhost:9090) and Grafana (localhost:3000). More of ours: make scale.
+# worker, nginx, Prometheus (localhost:19090) and Grafana (localhost:13000). More of ours: make scale.
 # For load tests: make up IP_PER_MINUTE=6000000 IP_BURST=100000
 up:
 	docker compose up -d --build --wait
@@ -30,15 +30,15 @@ roll:
 		echo "$$(docker inspect -f '{{.Name}}' $$c | cut -c2-) is back, and ready"; \
 	done
 
-# one API server by hand, outside Docker, to work on it: it builds into bin/ and listens on 8081.
-# nginx doesn't know it, so talk to it directly: curl localhost:8081/users/user1/posts
+# one API server by hand, outside Docker, to work on it: it builds into bin/ and listens on 18081.
+# nginx doesn't know it, so talk to it directly: curl localhost:18081/users/user1/posts
 # the rate limits are settings: make run USER_BURST=3 USER_PER_MINUTE=12
-# metrics, the profiler, /healthz and /readyz are on its private port, 9081
+# metrics, the profiler, /healthz and /readyz are on its private port, 19081
 run:
 	go build -o bin/api ./cmd/api
 	./bin/api
 
-# build the worker into bin/ and run it. Its private port is 9101
+# build the worker into bin/ and run it. Its private port is 19101
 worker:
 	go build -o bin/worker ./cmd/worker
 	./bin/worker
@@ -62,7 +62,7 @@ load:
 # what Postgres does to build one user's feed: make explain U=42
 Q ?= feed
 explain:
-	@docker compose exec -T postgres psql -U murmur -v user=$(U) < db/explain/$(Q).sql \
+	@docker compose exec -T postgres psql -U pulsefeed -v user=$(U) < db/explain/$(Q).sql \
 		| grep -E "Scan|Execution"
 
 # one Redis command, run in the container: make redis C="dbsize"
@@ -71,7 +71,7 @@ redis:
 
 # the queue: how many jobs are waiting, running and dead, and two of them: running ones first
 jobs:
-	@docker compose exec postgres psql -U murmur \
+	@docker compose exec postgres psql -U pulsefeed \
 		-c "select count(*) filter (where status = 'waiting') as waiting, \
 			count(*) filter (where status = 'running') as running, \
 			count(*) filter (where status = 'dead') as dead, \
@@ -80,25 +80,25 @@ jobs:
 
 # the dead list: jobs that used up their attempts, and the last thing that went wrong
 dead:
-	@docker compose exec postgres psql -U murmur \
+	@docker compose exec postgres psql -U pulsefeed \
 		-c "select id, kind, attempts, left(last_error, 84) as last_error \
 			from jobs where status = 'dead' order by id"
 
 # send dead jobs back to the queue with a fresh count: all of them, or make retry ID=7
 retry:
-	@docker compose exec postgres psql -U murmur \
+	@docker compose exec postgres psql -U pulsefeed \
 		-c "update jobs set status = 'waiting', attempts = 0, run_at = now() \
 			where status = 'dead' $(if $(ID),and id = $(ID))"
 
 # a job that can never work: its author is a name, and the handler wants a number
 poison:
-	@docker compose exec postgres psql -U murmur \
+	@docker compose exec postgres psql -U pulsefeed \
 		-c "insert into jobs (kind, payload) \
 			values ('fanout', jsonb_build_object('author', 'alice', 'post', 1))"
 
 # a worker, played by hand: begin, pick a job with db/claim.sql, hold it for 8 seconds, roll back
 claim:
-	@docker compose exec -T postgres psql -U murmur -q \
+	@docker compose exec -T postgres psql -U pulsefeed -q \
 		-c 'begin' -c '\timing on' -f - -c '\timing off' -c '\! sleep 8' -c 'rollback' < db/claim.sql
 
 .PHONY: watch backlog cpu waits hold head likes followers
@@ -109,13 +109,13 @@ watch:
 		|| '   running ' || lpad((count(*) filter (where status = 'running'))::text, 3) \
 		|| '   oldest ' || coalesce(extract(epoch from max(now() - created_at) \
 		filter (where status <> 'dead'))::int, 0) || ' s' from jobs \\watch 2" \
-		| docker compose exec -T postgres psql -U murmur -At
+		| docker compose exec -T postgres psql -U pulsefeed -At
 
 # work for the queue without anybody posting: the newest N posts of small accounts are fanned out
 # once more, which changes no timeline. BIG=1 takes posts of big accounts: jobs with nothing to push
 N ?= 10000
 backlog:
-	@docker compose exec -T postgres psql -U murmur -c \
+	@docker compose exec -T postgres psql -U pulsefeed -c \
 		"insert into jobs (kind, payload) \
 		select 'fanout', jsonb_build_object('author', p.user_id, 'post', p.id) \
 		from posts p join users u on u.id = p.user_id \
@@ -127,26 +127,26 @@ cpu:
 
 # what Postgres is doing: twenty looks at the statements that are running, and what each one waits for
 waits:
-	@for i in $$(seq 20); do docker compose exec -T postgres psql -U murmur -Atc \
+	@for i in $$(seq 20); do docker compose exec -T postgres psql -U pulsefeed -Atc \
 		"select coalesce(wait_event, 'working') from pg_stat_activity \
 		where state = 'active' and backend_type = 'client backend' and pid <> pg_backend_pid()"; \
 	done | sort | uniq -c | sort -rn
 
 # a transaction that reads once and then stays open, the way a backup does: make hold FOR=35
 hold:
-	@docker compose exec -T postgres psql -U murmur -q -c 'begin isolation level repeatable read' \
+	@docker compose exec -T postgres psql -U pulsefeed -q -c 'begin isolation level repeatable read' \
 		-c 'select count(*) as users from users' -c '\! sleep $(FOR)' -c 'rollback'
 
 # what one claim has to read before it finds its job: the pages it touched, and the time it took
 head:
-	@docker compose exec -T postgres psql -U murmur -c "explain (analyze, buffers, costs off, timing off) \
+	@docker compose exec -T postgres psql -U pulsefeed -c "explain (analyze, buffers, costs off, timing off) \
 		select id from jobs where status = 'waiting' and run_at <= now() \
 		order by run_at, id limit 1 for update skip locked" \
 		| grep -E -A 3 "Scan|Execution" | grep -E "Buffers|Execution" | sed 's/^ *//'
 
 # one post's likes: the rows in the likes table, the count on the post, and what still waits to be counted
 likes:
-	@docker compose exec -T postgres psql -U murmur -c \
+	@docker compose exec -T postgres psql -U pulsefeed -c \
 		"select (select count(*) from likes where post_id = p.id) as likes, p.likes_count as counted, \
 			(select coalesce(sum(delta), 0) from like_deltas where post_id = p.id) as waiting \
 		from posts p where p.id = $(P)"
@@ -154,7 +154,7 @@ likes:
 # the ids of everybody who follows one account, for the stream client:
 # ./bin/listen -count $(make followers OF=115)
 followers:
-	@docker compose exec -T postgres psql -U murmur -Atc \
+	@docker compose exec -T postgres psql -U pulsefeed -Atc \
 		"select follower_id from follows where followee_id = $(OF) order by 1"
 
 .PHONY: ramp statements
@@ -173,7 +173,7 @@ ramp:
 # it prints the list, and then it starts counting from zero again
 DB ?= postgres
 statements:
-	@docker compose exec -T $(DB) psql -U murmur -q \
+	@docker compose exec -T $(DB) psql -U pulsefeed -q \
 		-c "set client_min_messages = warning" \
 		$(if $(filter replica,$(DB)),,-c "create extension if not exists pg_stat_statements") \
 		-c "select left(regexp_replace(query, '\s+', ' ', 'g'), 52) as statement, calls, plans, \
@@ -190,19 +190,19 @@ scale:
 
 # wait until the queue is empty: time make drained says how long that took
 drained:
-	@until docker compose exec -T postgres psql -U murmur -Atc \
+	@until docker compose exec -T postgres psql -U pulsefeed -Atc \
 		"select count(*) from jobs where status <> 'dead'" | grep -qx 0; do sleep 0.5; done
 
 # how far behind the replica is: what the primary has sent it, and what it hasn't replayed yet
 lag:
-	@docker compose exec -T postgres psql -U murmur -c "select state, \
+	@docker compose exec -T postgres psql -U pulsefeed -c "select state, \
 		pg_wal_lsn_diff(sent_lsn, replay_lsn) as bytes_behind, replay_lag from pg_stat_replication"
 
 # for a demo: the replica keeps receiving the log, and stops replaying it. make resume undoes it
 pause:
-	@docker compose exec -T replica psql -U murmur -Atc "select pg_wal_replay_pause()"
+	@docker compose exec -T replica psql -U pulsefeed -Atc "select pg_wal_replay_pause()"
 resume:
-	@docker compose exec -T replica psql -U murmur -Atc "select pg_wal_replay_resume()"
+	@docker compose exec -T replica psql -U pulsefeed -Atc "select pg_wal_replay_resume()"
 
 .PHONY: hot
 
@@ -210,15 +210,15 @@ resume:
 # one account each. Then how many of the rows in users that changed were updated in place (HOT)
 FROM ?= 50000
 hot:
-	@docker compose exec -T postgres psql -U murmur -Atc \
+	@docker compose exec -T postgres psql -U pulsefeed -Atc \
 		"select pg_stat_reset_single_table_counters('users'::regclass)" > /dev/null
-	@docker compose exec -T postgres psql -U murmur -qc "with added as ( \
+	@docker compose exec -T postgres psql -U pulsefeed -qc "with added as ( \
 		insert into follows (follower_id, followee_id) \
 		select g, 1 + (g * 7919) % 100000 from generate_series($(FROM), $(FROM) + 1999) g \
 		where 1 + (g * 7919) % 100000 <> g on conflict do nothing returning followee_id) \
 		update users set followers_count = followers_count + 1 where id in (select followee_id from added)"
 	@sleep 1
-	@docker compose exec -T postgres psql -U murmur -c "select n_tup_upd as updated, \
+	@docker compose exec -T postgres psql -U pulsefeed -c "select n_tup_upd as updated, \
 		n_tup_hot_upd as in_place from pg_stat_user_tables where relname = 'users'"
 
 .PHONY: plan counts
@@ -226,14 +226,14 @@ hot:
 # a whole plan, with what the planner expected next to what happened: make plan Q=posts U=1
 # (the lines about conditions and costs are left out)
 plan:
-	@docker compose exec -T postgres psql -U murmur -Aqt -v user=$(U) < db/explain/$(Q).sql \
+	@docker compose exec -T postgres psql -U pulsefeed -Aqt -v user=$(U) < db/explain/$(Q).sql \
 		| sed -E 's/cost=[^ ]+ //; s/ width=[0-9]+//' \
 		| grep -vE "Recheck|Heap Blocks|Index Cond|Filter|Planning|Sort Key|Bitmap Index|Heap Fetches"
 
 # what the seed made: how many of each, two accounts we know, and a fingerprint of who posted
 # when and of who follows whom. The same seed must give the same numbers
 counts:
-	@docker compose exec -T postgres psql -U murmur \
+	@docker compose exec -T postgres psql -U pulsefeed \
 		-c "select (select count(*) from users) as users, (select count(*) from follows) as follows, \
 			(select count(*) from posts) as posts, \
 			(select followers_count from users where id = 1) as user1_followers, \
@@ -245,10 +245,10 @@ counts:
 
 .PHONY: web web-dev
 
-# build the web app into web/dist, where nginx serves it: localhost:8088
+# build the web app into web/dist, where nginx serves it: localhost:18088
 web:
 	cd web && npm ci && npm run build
 
-# the web app while you work on it: localhost:5173, with /api/ sent to nginx
+# the web app while you work on it: localhost:15173, with /api/ sent to nginx
 web-dev:
 	cd web && npm run dev

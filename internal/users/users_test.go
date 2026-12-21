@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/platform/testdb"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
 
 // A token that was looked up is believed for a while, and then Postgres is asked again.

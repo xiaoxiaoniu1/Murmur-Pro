@@ -46,7 +46,7 @@ func (s *Shared) Policy() (name string, perMinute int) {
 
 // Allow takes one token from key's bucket in Redis, if there is one.
 func (s *Shared) Allow(ctx context.Context, key string) (Result, error) {
-	keys := []string{"ratelimit:" + s.name + ":" + key}
+	keys := []string{"pulsefeed:ratelimit:" + s.name + ":" + key}
 	now := s.now().UnixMilli()
 	v, err := take.Run(ctx, s.rdb, keys, s.burst, s.perMinute, now).Int64Slice()
 	if err != nil {

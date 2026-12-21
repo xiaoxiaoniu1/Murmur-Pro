@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fiston-user/murmur/internal/platform/testdb"
-	"github.com/fiston-user/murmur/internal/posts"
-	"github.com/fiston-user/murmur/internal/users"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/posts"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
 func TestPrivateDraftLifecycle(t *testing.T) {

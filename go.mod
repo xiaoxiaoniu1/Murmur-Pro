@@ -1,4 +1,4 @@
-module github.com/fiston-user/murmur
+module github.com/xiaoxiaoniu1/PulseFeed
 
 go 1.26.5
 

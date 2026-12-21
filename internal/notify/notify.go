@@ -11,12 +11,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/live"
-	"github.com/fiston-user/murmur/internal/platform/httpx"
-	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/live"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/httpx"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
 // Like is the kind of job that tells a post's author about a like.

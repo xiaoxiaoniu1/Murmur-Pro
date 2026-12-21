@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/fiston-user/murmur/internal/platform/testdb"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
 
 // Two pools on the one test database stand in for the primary and the replica.

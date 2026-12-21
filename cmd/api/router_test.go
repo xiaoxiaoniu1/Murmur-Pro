@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fiston-user/murmur/internal/live"
-	"github.com/fiston-user/murmur/internal/platform/metrics"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/live"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/metrics"
 )
 
 func TestRouterPatterns(t *testing.T) {

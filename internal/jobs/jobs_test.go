@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/jobs"
-	"github.com/fiston-user/murmur/internal/platform/testdb"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/jobs"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
 
 // Eight workers empty a queue of 200 jobs at the same time. Every job must run exactly once.

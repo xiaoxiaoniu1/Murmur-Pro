@@ -20,9 +20,9 @@ type Queue struct {
 func NewQueue(db *pgxpool.Pool) *Queue {
 	return &Queue{
 		db:     db,
-		jobs:   prometheus.NewDesc("murmur_queue_jobs", "Jobs in the queue.", []string{"status"}, nil),
-		oldest: prometheus.NewDesc("murmur_queue_oldest_seconds", "The oldest job's wait.", nil, nil),
-		deltas: prometheus.NewDesc("murmur_like_deltas", "Likes not yet in a post's count.", nil, nil),
+		jobs:   prometheus.NewDesc("pulsefeed_queue_jobs", "Jobs in the queue.", []string{"status"}, nil),
+		oldest: prometheus.NewDesc("pulsefeed_queue_oldest_seconds", "The oldest job's wait.", nil, nil),
+		deltas: prometheus.NewDesc("pulsefeed_like_deltas", "Likes not yet in a post's count.", nil, nil),
 	}
 }
 
