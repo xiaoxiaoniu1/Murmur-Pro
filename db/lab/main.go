@@ -74,8 +74,8 @@ func exercise(driver, dsn string) (_ []draft, err error) {
 	if err := db.QueryRowContext(ctx, check).Scan(&name, &version); err != nil {
 		return nil, err
 	}
-	if name != "murmur_lab" {
-		return nil, errors.New("only the isolated murmur_lab database is allowed")
+	if name != "pulsefeed_lab" {
+		return nil, errors.New("only the isolated pulsefeed_lab database is allowed")
 	}
 	fmt.Println(version)
 	// No IF NOT EXISTS: a failed CREATE must never lead to a DROP.

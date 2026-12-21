@@ -15,10 +15,10 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/fiston-user/murmur/internal/live"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/live"
 )
 
 // Max is how many posts one timeline keeps.
@@ -41,7 +41,7 @@ func New(db *pgxpool.Pool, rdb *redis.Client, big int) *Store {
 
 // key is where a reader's timeline lives in Redis.
 func key(user int64) string {
-	return "timeline:" + strconv.FormatInt(user, 10)
+	return "pulsefeed:timeline:" + strconv.FormatInt(user, 10)
 }
 
 // add puts a post into a timeline that exists. A reader without one gets none.

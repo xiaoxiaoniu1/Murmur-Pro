@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/platform/testdb"
 	"github.com/jackc/pgx/v5"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
 
 func TestPasswordBounds(t *testing.T) {

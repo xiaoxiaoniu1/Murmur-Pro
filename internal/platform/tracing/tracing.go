@@ -55,7 +55,7 @@ func Resume(ctx context.Context, value string) context.Context {
 }
 
 func Start(ctx context.Context, name string) (context.Context, trace.Span) {
-	return otel.Tracer("murmur").Start(ctx, name)
+	return otel.Tracer("pulsefeed").Start(ctx, name)
 }
 
 func Fail(span trace.Span) {

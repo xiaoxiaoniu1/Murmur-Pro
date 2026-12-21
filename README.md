@@ -33,7 +33,7 @@ PulseFeed 是一个围绕社交动态全生命周期构建的全栈后端与辅�
 ```text
 PulseFeed/
 ├── cmd/
-│   ├── api/                 # Gin + net/http API 服务入口 (:8080)
+│   ├── api/                 # Gin + net/http API 服务入口（本机单独运行时用 18081）
 │   ├── worker/              # PostgreSQL 行锁队列分发与计数折算后台进程
 │   ├── listen/              # Outbox 中继与通知流监听进程
 │   └── seed/                # 测试基准数据初始化工具
@@ -77,13 +77,24 @@ make up
 make ps
 ```
 
-启动完成后打开浏览器访问 `http://localhost:8088`（Web 网关端口 `8088`，直连后端 API 端口 `8080`）：
+启动后访问 [PulseFeed](http://localhost:18088)。可用 [HTTP 示例](requests/pulsefeed.http) 单独请求 API。
 
 1. **账号与会话**：使用账号名与密码（15–128 字符）注册登录，获取 24 小时有效期 Bearer 会话。
 2. **动态与时间线**：在 **Home** 发布公开动态或关注其他账号，验证实时流通知与首页 Feed 分发。
 3. **草稿与版本控制**：在 **Studio** 创建并多次编辑草稿（自动递增 `version`），点击 **Review post → Confirm & publish** 原子发布指定版本。
 
-停止服务并保留数据卷：
+本地 Compose 项目名为 `pulsefeed-local`。所有映射端口只监听本机，容器之间仍使用各服务的内部端口。
+
+| 本机入口 | 默认端口 |
+| --- | --- |
+| 网页、API、Vite 热更新 | `18088`、`18080`、`15173` |
+| PostgreSQL、Redis、RabbitMQ（AMQP） | `15432`、`16379`、`15673` |
+| Grafana、Prometheus、Jaeger | `13000`、`19090`、`26686` |
+| MySQL 对照实验（`make lab`） | `23306` |
+
+首次启动会创建独立数据卷，浏览器使用 `pulsefeed.session` 保存会话。切换到 V1 分支前，请先执行 `make down` 释放端口。旧环境的数据和待处理消息不会自动迁移。要沿用已有数据，请先在旧环境排空队列并备份，在新库还原、核对后重新登录。**`make seed` 会清空目标库的业务表，仅用于可丢弃的压测环境。**
+
+停止服务并保留数据卷可执行
 
 ```sh
 make down
@@ -103,7 +114,7 @@ AI_API_KEY=your-api-key
 
 ## 核心接口一览
 
-直连 API（`:8080`）或经 Web 反向代理（`:8088/api`）访问，鉴权请求携带 `Authorization: Bearer <token>`：
+直连 API（`:18080`）或经 Web 反向代理（`:18088/api`）访问，鉴权请求携带 `Authorization: Bearer <token>`：
 
 | 方法与路径 | 功能说明 |
 | --- | --- |
@@ -116,20 +127,21 @@ AI_API_KEY=your-api-key
 
 ## 自动化测试与故障演练
 
-运行全套 Go 竞态集成测试、AI 引用离线评测、前端检查及端到端混沌恢复演练：
+以下命令从仓库根目录运行。集成测试需要先完成 `make web` 和 `make up`，会重置 `pulsefeed_test` 中的业务表，并清理 Redis 1 号库中以 `pulsefeed:` 开头的键。
 
 ```sh
 # Go 单元与集成测试（含 RabbitMQ Outbox 恢复测试）
-RABBITMQ_TEST_URL='amqp://murmur:murmur@127.0.0.1:15672/' make test
+RABBITMQ_TEST_URL='amqp://pulsefeed:pulsefeed@127.0.0.1:15673/' make test
 
 # 只读 Agent 工具调度与引用核验离线评测
 make eval
 go vet ./...
 
 # 前端静态检查、单测与生产构建
-cd web && npm run lint && npm test -- --run && npm run build
+(cd web && npm run lint && npm test -- --run && npm run build)
 
 # 独立临时环境全链路压测与中间件故障恢复演练（PostgreSQL/MySQL/Redis/RabbitMQ/Jaeger）
+make down  # 先释放日常环境的端口和网段，保留数据卷
 make drill
 ```
 

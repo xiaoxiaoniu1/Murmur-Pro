@@ -61,7 +61,7 @@ export function Welcome() {
     >
       <header>
         <p className="text-5xl font-semibold tracking-tight lg:text-6xl">
-          murmur<span className="text-accent-ink">.</span>
+          PulseFeed<span className="text-accent-ink">.</span>
         </p>
         <p className="mt-4 max-w-xs text-lg text-mute">
           Short posts from a few people you follow, and a quiet word
@@ -105,7 +105,7 @@ export function Welcome() {
       ) : (
         <fieldset disabled={pending} className="space-y-6">
           <div className="flex gap-2 rounded-full bg-hover p-1">
-            {['Join Murmur', 'Sign in'].map((title, i) => (
+            {['Join PulseFeed', 'Sign in'].map((title, i) => (
               <button
                 key={title}
                 aria-pressed={joining === (i === 0)}

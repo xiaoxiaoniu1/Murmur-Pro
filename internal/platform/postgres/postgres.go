@@ -6,11 +6,11 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/fiston-user/murmur/db"
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/xiaoxiaoniu1/PulseFeed/db"
 )
 
 // Connect opens a pool of at least conns connections, and checks that the database answers.

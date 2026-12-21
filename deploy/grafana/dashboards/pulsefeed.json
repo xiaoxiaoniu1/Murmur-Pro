@@ -1,6 +1,6 @@
 {
-  "title": "Murmur",
-  "uid": "murmur",
+  "title": "PulseFeed",
+  "uid": "pulsefeed",
   "refresh": "5s",
   "time": { "from": "now-5m", "to": "now" },
   "panels": [
@@ -60,7 +60,7 @@
     "fieldConfig": { "defaults": { "unit": "none", "noValue": "0",
       "thresholds": { "steps": [{ "color": "text", "value": null }] } } },
     "targets": [{
-      "expr": "max(murmur_queue_jobs{status=\"waiting\"})"
+      "expr": "max(pulsefeed_queue_jobs{status=\"waiting\"})"
     }]
   },
   {
@@ -70,7 +70,7 @@
     "fieldConfig": { "defaults": { "unit": "none", "noValue": "0",
       "thresholds": { "steps": [{ "color": "text", "value": null }] } } },
     "targets": [{
-      "expr": "max(murmur_like_deltas)"
+      "expr": "max(pulsefeed_like_deltas)"
     }]
   },
   {
@@ -80,7 +80,7 @@
     "fieldConfig": { "defaults": { "unit": "none", "noValue": "0",
       "thresholds": { "steps": [{ "color": "text", "value": null }, { "color": "red", "value": 1 }] } } },
     "targets": [{
-      "expr": "sum(murmur_ratelimit_fallback)"
+      "expr": "sum(pulsefeed_ratelimit_fallback)"
     }]
   },
   {
@@ -90,7 +90,7 @@
     "fieldConfig": { "defaults": { "unit": "none", "noValue": "0",
       "thresholds": { "steps": [{ "color": "text", "value": null }] } } },
     "targets": [{
-      "expr": "sum(murmur_live_streams)"
+      "expr": "sum(pulsefeed_live_streams)"
     }]
   },
   {
@@ -119,10 +119,10 @@
     "gridPos": { "x": 0, "y": 8, "w": 8, "h": 5 },
     "fieldConfig": { "defaults": { "unit": "short" } },
     "targets": [{
-      "expr": "max by (status) (murmur_queue_jobs)",
+      "expr": "max by (status) (pulsefeed_queue_jobs)",
       "legendFormat": "jobs {{status}}"
     }, {
-      "expr": "max(murmur_like_deltas)",
+      "expr": "max(pulsefeed_like_deltas)",
       "legendFormat": "likes not counted yet"
     }]
   },
@@ -131,13 +131,13 @@
     "gridPos": { "x": 8, "y": 8, "w": 8, "h": 5 },
     "fieldConfig": { "defaults": { "unit": "s" } },
     "targets": [{
-      "expr": "histogram_quantile(0.99, sum by (le) (rate(murmur_job_wait_seconds_bucket[20s])))",
+      "expr": "histogram_quantile(0.99, sum by (le) (rate(pulsefeed_job_wait_seconds_bucket[20s])))",
       "legendFormat": "p99 of the jobs that ran"
     }, {
-      "expr": "histogram_quantile(0.5, sum by (le) (rate(murmur_job_wait_seconds_bucket[20s])))",
+      "expr": "histogram_quantile(0.5, sum by (le) (rate(pulsefeed_job_wait_seconds_bucket[20s])))",
       "legendFormat": "p50 of the jobs that ran"
     }, {
-      "expr": "max(murmur_queue_oldest_seconds)",
+      "expr": "max(pulsefeed_queue_oldest_seconds)",
       "legendFormat": "the oldest job still waiting"
     }]
   },
@@ -146,10 +146,10 @@
     "gridPos": { "x": 16, "y": 8, "w": 8, "h": 5 },
     "fieldConfig": { "defaults": { "unit": "short" } },
     "targets": [{
-      "expr": "murmur_db_pool_in_use_connections",
+      "expr": "pulsefeed_db_pool_in_use_connections",
       "legendFormat": "{{instance}}"
     }, {
-      "expr": "max(murmur_db_pool_max_connections{job=\"api\"})",
+      "expr": "max(pulsefeed_db_pool_max_connections{job=\"api\"})",
       "legendFormat": "an API pool is full at"
     }]
   },
@@ -158,7 +158,7 @@
     "gridPos": { "x": 0, "y": 13, "w": 8, "h": 4 },
     "fieldConfig": { "defaults": { "unit": "s" } },
     "targets": [{
-      "expr": "histogram_quantile(0.99, sum by (le, command) (rate(murmur_redis_call_seconds_bucket[20s])))",
+      "expr": "histogram_quantile(0.99, sum by (le, command) (rate(pulsefeed_redis_call_seconds_bucket[20s])))",
       "legendFormat": "{{command}}"
     }]
   },
@@ -167,7 +167,7 @@
     "gridPos": { "x": 8, "y": 13, "w": 8, "h": 4 },
     "fieldConfig": { "defaults": { "unit": "short" } },
     "targets": [{
-      "expr": "sum by (instance, command) (rate(murmur_redis_errors_total[20s]))",
+      "expr": "sum by (instance, command) (rate(pulsefeed_redis_errors_total[20s]))",
       "legendFormat": "{{instance}} {{command}}"
     }]
   },
@@ -176,10 +176,10 @@
     "gridPos": { "x": 16, "y": 13, "w": 8, "h": 4 },
     "fieldConfig": { "defaults": { "unit": "short" } },
     "targets": [{
-      "expr": "murmur_live_streams",
+      "expr": "pulsefeed_live_streams",
       "legendFormat": "open on {{instance}}"
     }, {
-      "expr": "sum(murmur_live_dropped_total)",
+      "expr": "sum(pulsefeed_live_dropped_total)",
       "legendFormat": "dropped, since the start"
     }]
   }

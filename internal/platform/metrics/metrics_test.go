@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fiston-user/murmur/internal/jobs"
-	"github.com/fiston-user/murmur/internal/platform/testdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/jobs"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
 
 // measured is a small API behind Wrap, the way cmd/api builds the real one.
@@ -109,19 +109,19 @@ func TestQueueIsReadWhenAsked(t *testing.T) {
 	ctx := context.Background()
 	q := NewQueue(db)
 	const waiting = `
-		# HELP murmur_queue_jobs Jobs in the queue.
-		# TYPE murmur_queue_jobs gauge
-		murmur_queue_jobs{status="dead"} 0
-		murmur_queue_jobs{status="running"} 0
-		murmur_queue_jobs{status="waiting"} %d
-		# HELP murmur_like_deltas Likes not yet in a post's count.
-		# TYPE murmur_like_deltas gauge
-		murmur_like_deltas %d
+		# HELP pulsefeed_queue_jobs Jobs in the queue.
+		# TYPE pulsefeed_queue_jobs gauge
+		pulsefeed_queue_jobs{status="dead"} 0
+		pulsefeed_queue_jobs{status="running"} 0
+		pulsefeed_queue_jobs{status="waiting"} %d
+		# HELP pulsefeed_like_deltas Likes not yet in a post's count.
+		# TYPE pulsefeed_like_deltas gauge
+		pulsefeed_like_deltas %d
 	`
 	check := func(jobs, deltas int) {
 		t.Helper()
 		want := strings.NewReader(fmt.Sprintf(waiting, jobs, deltas))
-		err := testutil.CollectAndCompare(q, want, "murmur_queue_jobs", "murmur_like_deltas")
+		err := testutil.CollectAndCompare(q, want, "pulsefeed_queue_jobs", "pulsefeed_like_deltas")
 		if err != nil {
 			t.Fatal(err)
 		}

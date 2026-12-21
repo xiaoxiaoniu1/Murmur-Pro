@@ -1,18 +1,18 @@
-# Murmur on the web
+# PulseFeed on the web
 
-A single-page app for the Murmur API: React and TypeScript, built by
-Vite into static files that nginx serves next to the API.
+The PulseFeed web client uses React and TypeScript. Vite builds the
+static files that nginx serves alongside the API.
 
 ## Run it
 
 ```sh
 make up                # the whole system, no seed required
-make web               # build into web/dist, served on :8088
-make web-dev           # or: http://localhost:5173, with hot reload
+make web               # build into web/dist, served on :18088
+make web-dev           # or: http://localhost:15173, with hot reload
 ```
 
-In that order: until `make web` has run, `web/dist` is empty and
-port 8088 answers 404. A new build needs no restart of nginx.
+Until `make web` has run, `web/dist` is empty and port 18088 answers
+404. A new build needs no restart of nginx.
 
 Create an account or, if you already ran `make seed` on a disposable
 database, use the key `seed-token-N` for `userN`. Seeding clears existing
@@ -56,9 +56,9 @@ src/
 
 ## Decisions, and why
 
-- **One origin.** The app calls `/api/…`. Vite's dev server and, in
-  production, nginx (`deploy/nginx.conf`, port 8088) pass it to the
-  API. No CORS, and the API's own port 8080 stays as it was.
+- **One origin.** The app calls `/api/…`. Vite proxies these requests
+  to `http://127.0.0.1:18080`. Docker maps host port 18088 to nginx
+  port 8088, where nginx serves the files and proxies API requests.
 - **The stream is `fetch`, not `EventSource`**, because `EventSource`
   can't send the bearer token. `lib/stream.ts` parses the events,
   waits 1, 2, 4… up to 30 s after a break (or what `Retry-After`
@@ -67,7 +67,8 @@ src/
   badge, the post's count and shows a toast. A post by someone you
   follow adds to an "N new posts" pill instead of moving the page.
 - **The key and its handle are kept together**, so the shell never
-  waits to know who you are, and starting costs one request less.
+  waits to know who you are. The browser stores the session under
+  `pulsefeed.session` and the theme under `pulsefeed.theme`.
 - **Rate limits are 60 requests a minute.** Reads stay fresh for a
   minute, nothing refetches on window focus, 4xx answers are not
   retried, and a 429 waits for `Retry-After` twice, saying so

@@ -30,7 +30,7 @@ func New(primary, replica *pgxpool.Pool, rdb *redis.Client) *Reads {
 
 // key is where Redis remembers, for every server, that a user just wrote.
 func key(user int64) string {
-	return "wrote:" + strconv.FormatInt(user, 10)
+	return "pulsefeed:wrote:" + strconv.FormatInt(user, 10)
 }
 
 // Wrote marks a user who is about to write. It comes before the write,

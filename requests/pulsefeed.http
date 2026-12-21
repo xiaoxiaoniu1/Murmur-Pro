@@ -1,4 +1,4 @@
-@base = http://localhost:8080
+@base = http://localhost:18080
 
 ### Sign up
 # @name alice
@@ -27,7 +27,7 @@ POST {{base}}/posts
 Authorization: Bearer {{alice.response.body.token}}
 Content-Type: application/json
 
-{ "body": "hello, murmur" }
+{ "body": "hello, pulsefeed" }
 
 ### And she posts again
 # @name second

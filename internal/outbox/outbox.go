@@ -10,15 +10,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/notify"
-	"github.com/fiston-user/murmur/internal/platform/tracing"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/notify"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/tracing"
 )
 
-const queue = "murmur.likes.v1"
+const queue = "pulsefeed.likes.v1"
 
 // Run keeps separate connections so publisher flow control cannot block ACKs.
 func Run(ctx context.Context, db *pgxpool.Pool, h *notify.Handler, url string) {

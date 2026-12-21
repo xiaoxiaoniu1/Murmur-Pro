@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/platform/httpx"
-	"github.com/fiston-user/murmur/internal/platform/replica"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/httpx"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/replica"
 )
 
 // Profiles answers what a client asks about accounts. Most of it may be

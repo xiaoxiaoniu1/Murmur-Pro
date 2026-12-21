@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fiston-user/murmur/internal/platform/replica"
-	"github.com/fiston-user/murmur/internal/platform/testdb"
-	"github.com/fiston-user/murmur/internal/timeline"
-	"github.com/fiston-user/murmur/internal/users"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/replica"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/timeline"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
 // Who a token is, a profile for its owner and for others, and who to follow.

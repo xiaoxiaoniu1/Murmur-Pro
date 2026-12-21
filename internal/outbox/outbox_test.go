@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/notify"
-	"github.com/fiston-user/murmur/internal/platform/testdb"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/notify"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
 )
 
 type rejectSpy struct {
@@ -75,7 +75,7 @@ func TestRabbitMQRecovery(t *testing.T) {
 	ctx := t.Context()
 	db := testdb.New(t)
 	h := notify.New(db, testdb.Redis(t))
-	name := "murmur.test." + rand.Text()
+	name := "pulsefeed.test." + rand.Text()
 	open := func() (*amqp.Connection, *amqp.Channel) {
 		t.Helper()
 		conn, err := amqp.DialConfig(url, amqp.Config{Dial: amqp.DefaultDial(5 * time.Second)})

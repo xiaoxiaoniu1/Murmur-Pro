@@ -10,7 +10,7 @@ import (
 func TestSharedBucketExpires(t *testing.T) {
 	s, _ := shared(t, 3, 60)
 	s.Allow(context.Background(), "ann")
-	ttl := s.rdb.PTTL(context.Background(), "ratelimit:test:ann").Val()
+	ttl := s.rdb.PTTL(context.Background(), "pulsefeed:ratelimit:test:ann").Val()
 	if ttl <= 0 || ttl > 3*time.Second {
 		t.Fatalf("the bucket expires in %v, want within three seconds", ttl)
 	}

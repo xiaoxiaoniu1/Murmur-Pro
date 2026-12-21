@@ -12,21 +12,21 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/jobs"
-	"github.com/fiston-user/murmur/internal/likes"
-	"github.com/fiston-user/murmur/internal/notify"
-	"github.com/fiston-user/murmur/internal/outbox"
-	"github.com/fiston-user/murmur/internal/platform/health"
-	"github.com/fiston-user/murmur/internal/platform/metrics"
-	"github.com/fiston-user/murmur/internal/platform/postgres"
-	"github.com/fiston-user/murmur/internal/platform/redisx"
-	"github.com/fiston-user/murmur/internal/platform/tracing"
-	"github.com/fiston-user/murmur/internal/timeline"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/jobs"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/likes"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/notify"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/outbox"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/health"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/metrics"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/postgres"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/redisx"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/tracing"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/timeline"
 )
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	private := cmp.Or(os.Getenv("PRIVATE_ADDR"), ":9101")
+	private := cmp.Or(os.Getenv("PRIVATE_ADDR"), ":19101")
 	if len(os.Args) > 1 && os.Args[1] == "ready" {
 		if err := health.Probe(private); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -43,7 +43,7 @@ func main() {
 func run(private string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	closeTraces, err := tracing.Setup(ctx, "murmur-worker")
+	closeTraces, err := tracing.Setup(ctx, "pulsefeed-worker")
 	if err != nil {
 		return err
 	}

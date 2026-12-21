@@ -11,8 +11,8 @@ import time
 import urllib.error
 import urllib.request
 
-project = "murmur-drill-" + secrets.token_hex(6)
-env = dict(os.environ, COMPOSE_PROJECT_NAME=project, MURMUR_IMAGE=project + ":local",
+project = "pulsefeed-drill-" + secrets.token_hex(6)
+env = dict(os.environ, COMPOSE_PROJECT_NAME=project, PULSEFEED_IMAGE=project + ":local",
            API="2", WORKER="1", IP_BURST="500", USER_BURST="500",
            AI_ENDPOINT="", AI_MODEL="", AI_API_KEY="")
 # Keep unrelated .env files, remote Compose projects and HTTP proxies out of the drill.
@@ -28,8 +28,8 @@ def compose(*args, capture=False):
                           stdout=subprocess.PIPE if capture else None).stdout
 
 
-def sql(query, database="murmur"):
-    return compose("exec", "-T", "postgres", "psql", "-U", "murmur", "-d", database,
+def sql(query, database="pulsefeed"):
+    return compose("exec", "-T", "postgres", "psql", "-U", "pulsefeed", "-d", database,
                    "-v", "ON_ERROR_STOP=1", "-Atc", query, capture=True).strip()
 
 
@@ -56,7 +56,7 @@ def api(path, token="", body=None, status=200):
     if token:
         headers["Authorization"] = "Bearer " + token
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request("http://127.0.0.1:8088/api" + path, data, headers)
+    request = urllib.request.Request("http://127.0.0.1:18088/api" + path, data, headers)
     with http.open(request, timeout=10) as response:
         check(response.status == status, f"{path} returned {response.status}")
         return json.loads(response.read() or b"{}"), response.headers.get("X-Trace-ID")
@@ -64,14 +64,14 @@ def api(path, token="", body=None, status=200):
 
 def trace_has(trace_id, operation):
     check(bool(trace_id), "no trace id on response")
-    with http.open("http://127.0.0.1:16686/api/traces/" + trace_id, timeout=5) as response:
+    with http.open("http://127.0.0.1:26686/api/traces/" + trace_id, timeout=5) as response:
         data = json.load(response)["data"]
     for trace in data or []:
         spans = trace["spans"]
         parents = {s["spanID"] for s in spans
-                   if trace["processes"][s["processID"]]["serviceName"] == "murmur-api"}
+                   if trace["processes"][s["processID"]]["serviceName"] == "pulsefeed-api"}
         if any(s["operationName"] == operation and
-               trace["processes"][s["processID"]]["serviceName"] == "murmur-worker"
+               trace["processes"][s["processID"]]["serviceName"] == "pulsefeed-worker"
                and any(r["spanID"] in parents for r in s["references"] or [])
                for s in spans):
             return True
@@ -79,7 +79,7 @@ def trace_has(trace_id, operation):
 
 
 def exercise():
-    with http.open("http://127.0.0.1:8088/studio", timeout=5) as response:
+    with http.open("http://127.0.0.1:18088/studio", timeout=5) as response:
         check(b'id="root"' in response.read(), "Studio bundle missing")
     def signup(name):
         return api("/users", body={"handle": name, "password": secrets.token_urlsafe(24)}, status=201)[0]["token"]
@@ -122,7 +122,7 @@ def exercise():
     check(feed_ok(), "unavailable Redis must fall back to PostgreSQL")
     compose("up", "-d", "--wait", "redis")
     wait_for("Redis restart and repopulation", lambda: feed_ok() and
-             compose("exec", "-T", "redis", "redis-cli", "zcard", "timeline:2", capture=True).strip() == "3")
+             compose("exec", "-T", "redis", "redis-cli", "zcard", "pulsefeed:timeline:2", capture=True).strip() == "3")
 
     compose("stop", "rabbitmq")
     like = "/posts/%d/like" % post["id"]
@@ -139,9 +139,9 @@ def exercise():
 
     # The custom archive is produced and consumed inside the disposable server.
     compose("exec", "-T", "postgres", "sh", "-ec",
-            "pg_dump -U murmur -Fc -d murmur -f /tmp/murmur.dump && "
-            "createdb -U murmur restored && "
-            "pg_restore --exit-on-error -U murmur -d restored /tmp/murmur.dump")
+            "pg_dump -U pulsefeed -Fc -d pulsefeed -f /tmp/pulsefeed.dump && "
+            "createdb -U pulsefeed restored && "
+            "pg_restore --exit-on-error -U pulsefeed -d restored /tmp/pulsefeed.dump")
     counts = """select (select count(*) from posts), (select count(*) from notifications),
       (select count(*) from drafts d join posts p on d.published_post_id=p.id and d.body=p.body),
       (select count(*) from like_outbox where processed_at is not null)"""

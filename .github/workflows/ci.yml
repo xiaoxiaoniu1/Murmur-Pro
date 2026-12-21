@@ -1,4 +1,4 @@
-name: Murmur checks
+name: PulseFeed checks
 
 on: [push, pull_request]
 
@@ -26,30 +26,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      RABBITMQ_TEST_URL: amqp://murmur:murmur@127.0.0.1:15672/
+      RABBITMQ_TEST_URL: amqp://pulsefeed:pulsefeed@127.0.0.1:15673/
     services:
       rabbitmq:
         image: rabbitmq:4-alpine
         env:
-          RABBITMQ_DEFAULT_USER: murmur
-          RABBITMQ_DEFAULT_PASS: murmur
-        ports: ["15672:5672"]
+          RABBITMQ_DEFAULT_USER: pulsefeed
+          RABBITMQ_DEFAULT_PASS: pulsefeed
+        ports: ["15673:5672"]
         options: >-
           --health-cmd "rabbitmq-diagnostics -q ping"
           --health-interval 5s --health-timeout 5s --health-retries 20
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_USER: murmur
-          POSTGRES_PASSWORD: murmur
-          POSTGRES_DB: murmur
-        ports: ["5432:5432"]
+          POSTGRES_USER: pulsefeed
+          POSTGRES_PASSWORD: pulsefeed
+          POSTGRES_DB: pulsefeed
+        ports: ["15432:5432"]
         options: >-
-          --health-cmd "pg_isready -U murmur"
+          --health-cmd "pg_isready -U pulsefeed"
           --health-interval 3s --health-timeout 3s --health-retries 15
       redis:
         image: redis:8-alpine
-        ports: ["6379:6379"]
+        ports: ["16379:6379"]
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 3s --health-timeout 3s --health-retries 15

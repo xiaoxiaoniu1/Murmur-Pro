@@ -56,7 +56,7 @@ export function Layout() {
           sm:flex-col sm:justify-start sm:gap-1 sm:border-0 sm:p-3"
       >
         <p className="hidden px-4 py-3 text-xl font-semibold lg:block">
-          murmur<span className="text-accent-ink">.</span>
+          PulseFeed<span className="text-accent-ink">.</span>
         </p>
         {link('/', House, 'Home')}
         {link('/studio', PenLine, 'Studio')}

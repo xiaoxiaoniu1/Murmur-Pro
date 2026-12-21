@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/fiston-user/murmur/internal/platform/tracing"
 	"github.com/gin-gonic/gin"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/tracing"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -31,7 +31,7 @@ func route(router *gin.Engine, method, path string, handler http.HandlerFunc) {
 			r.SetPathValue(p.Key, p.Value)
 		}
 		ctx := tracing.Resume(r.Context(), r.Header.Get("traceparent"))
-		ctx, span := otel.Tracer("murmur").Start(ctx, pattern, trace.WithSpanKind(trace.SpanKindServer))
+		ctx, span := otel.Tracer("pulsefeed").Start(ctx, pattern, trace.WithSpanKind(trace.SpanKindServer))
 		defer span.End()
 		if sc := span.SpanContext(); sc.IsValid() {
 			c.Header("X-Trace-ID", sc.TraceID().String())

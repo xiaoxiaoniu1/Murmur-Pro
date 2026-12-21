@@ -15,29 +15,29 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/drafts"
-	"github.com/fiston-user/murmur/internal/feed"
-	"github.com/fiston-user/murmur/internal/ideas"
-	"github.com/fiston-user/murmur/internal/likes"
-	"github.com/fiston-user/murmur/internal/live"
-	"github.com/fiston-user/murmur/internal/notify"
-	"github.com/fiston-user/murmur/internal/platform/health"
-	"github.com/fiston-user/murmur/internal/platform/metrics"
-	"github.com/fiston-user/murmur/internal/platform/postgres"
-	"github.com/fiston-user/murmur/internal/platform/redisx"
-	"github.com/fiston-user/murmur/internal/platform/replica"
-	"github.com/fiston-user/murmur/internal/platform/tracing"
-	"github.com/fiston-user/murmur/internal/posts"
-	"github.com/fiston-user/murmur/internal/ratelimit"
-	"github.com/fiston-user/murmur/internal/timeline"
-	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/drafts"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/feed"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/ideas"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/likes"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/live"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/notify"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/health"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/metrics"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/postgres"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/redisx"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/replica"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/tracing"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/posts"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/ratelimit"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/timeline"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	private := cmp.Or(os.Getenv("PRIVATE_ADDR"), ":9081")
+	private := cmp.Or(os.Getenv("PRIVATE_ADDR"), ":19081")
 	if len(os.Args) > 1 && os.Args[1] == "ready" {
 		if err := health.Probe(private); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -46,7 +46,7 @@ func main() {
 		return
 	}
 	if err := run(private); err != nil {
-		slog.Error("murmur stopped", "error", err)
+		slog.Error("PulseFeed stopped", "error", err)
 		os.Exit(1)
 	}
 }
@@ -54,7 +54,7 @@ func main() {
 func run(private string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	closeTraces, err := tracing.Setup(ctx, "murmur-api")
+	closeTraces, err := tracing.Setup(ctx, "pulsefeed-api")
 	if err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func run(private string) error {
 	if url == "" {
 		return errors.New("DATABASE_URL is not set")
 	}
-	addr := cmp.Or(os.Getenv("ADDR"), ":8081")
+	addr := cmp.Or(os.Getenv("ADDR"), ":18081")
 
 	pool, err := postgres.Connect(ctx, url, 0)
 	if err != nil {
@@ -91,10 +91,10 @@ func run(private string) error {
 	}
 	timelines := timeline.New(pool, rdb, big)
 	const cacheHelp = "Feed cache reads, rebuilds and SQL fallbacks."
-	metrics.Counter(reg, "murmur_timeline_total", cacheHelp, timelines.Hits.Load, "result", "hit")
-	metrics.Counter(reg, "murmur_timeline_total", cacheHelp, timelines.Misses.Load, "result", "miss")
-	metrics.Counter(reg, "murmur_timeline_total", cacheHelp, timelines.Rebuilds.Load, "result", "rebuild")
-	metrics.Counter(reg, "murmur_timeline_total", cacheHelp, timelines.Fallbacks.Load, "result", "fallback")
+	metrics.Counter(reg, "pulsefeed_timeline_total", cacheHelp, timelines.Hits.Load, "result", "hit")
+	metrics.Counter(reg, "pulsefeed_timeline_total", cacheHelp, timelines.Misses.Load, "result", "miss")
+	metrics.Counter(reg, "pulsefeed_timeline_total", cacheHelp, timelines.Rebuilds.Load, "result", "rebuild")
+	metrics.Counter(reg, "pulsefeed_timeline_total", cacheHelp, timelines.Fallbacks.Load, "result", "fallback")
 
 	// Reads that may be a moment old go to the replica, when there is one.
 	var spare *pgxpool.Pool
@@ -129,10 +129,10 @@ func run(private string) error {
 		return err
 	}
 	const away = "1 while this limit is counted in this server's memory, because Redis is away."
-	metrics.Gauge(reg, "murmur_ratelimit_fallback", away, perIP.Away, "limit", "ip")
-	metrics.Gauge(reg, "murmur_ratelimit_fallback", away, perUser.Away, "limit", "user")
-	metrics.Gauge(reg, "murmur_ratelimit_fallback", away, accountLimit.Away, "limit", "account")
-	metrics.Gauge(reg, "murmur_ratelimit_fallback", away, ideaLimit.Away, "limit", "idea")
+	metrics.Gauge(reg, "pulsefeed_ratelimit_fallback", away, perIP.Away, "limit", "ip")
+	metrics.Gauge(reg, "pulsefeed_ratelimit_fallback", away, perUser.Away, "limit", "user")
+	metrics.Gauge(reg, "pulsefeed_ratelimit_fallback", away, accountLimit.Away, "limit", "account")
+	metrics.Gauge(reg, "pulsefeed_ratelimit_fallback", away, ideaLimit.Away, "limit", "idea")
 	byUser := func(r *http.Request) string { return strconv.FormatInt(users.ID(r.Context()), 10) }
 
 	mux := newRouter()
@@ -185,8 +185,8 @@ func run(private string) error {
 	route(mux, "GET", "/feed", authed(f.List))
 	hub := live.NewHub()
 	go hub.Subscribe(ctx, rdb)
-	metrics.Gauge(reg, "murmur_live_streams", "Streams that are open on this server.", hub.Open)
-	metrics.Counter(reg, "murmur_live_dropped_total", "Streams we let go of.", hub.Dropped)
+	metrics.Gauge(reg, "pulsefeed_live_streams", "Streams that are open on this server.", hub.Open)
+	metrics.Counter(reg, "pulsefeed_live_dropped_total", "Streams we let go of.", hub.Dropped)
 	lv := &live.Handler{Done: ctx.Done(), Hub: hub, User: users.ID, Missed: n.Since}
 	route(mux, "GET", "/live", authed(lv.Stream))
 	measured := metrics.NewHTTP(reg)

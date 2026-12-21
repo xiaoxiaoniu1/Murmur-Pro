@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/platform/httpx"
-	"github.com/fiston-user/murmur/internal/posts"
-	"github.com/fiston-user/murmur/internal/users"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/httpx"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/posts"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -128,7 +128,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	respond(w, r, http.StatusOK, result, err)
 }
 
-// All posted content is public in Murmur. Drafts are never reference candidates.
+// All posted content is public in PulseFeed. Drafts are never reference candidates.
 func checkSources(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	if len(ids) == 0 {
 		return nil

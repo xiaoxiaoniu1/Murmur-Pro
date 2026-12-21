@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fiston-user/murmur/internal/platform/testdb"
-	"github.com/fiston-user/murmur/internal/users"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/platform/testdb"
+	"github.com/xiaoxiaoniu1/PulseFeed/internal/users"
 )
 
 type mockTransport func(*http.Request) (*http.Response, error)

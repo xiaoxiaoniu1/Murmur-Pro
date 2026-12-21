@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	base  = flag.String("url", "http://localhost:8080", "where the API is")
+	base  = flag.String("url", "http://localhost:18080", "where the API is")
 	count = flag.Bool("count", false, "print a counter once a second, not every event")
 	nap   = flag.Duration("nap", 0, "open the stream, and read nothing for this long")
 
